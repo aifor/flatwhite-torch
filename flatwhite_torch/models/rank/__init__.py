@@ -3,7 +3,7 @@
 
 迁移批次（按业界常用度）：
     第一批：deepfm / dcn / xdeepfm（特征交互经典三件套）✅ 已迁移
-    第二批：autoint / fibinet / nfm / pnn / afm / difm
+    第二批：autoint / fibinet / nfm / pnn / afm / difm ✅ 已迁移
     第三批：序列类 din / dien / bst / dsin / fgcnn
 
 每个模型：实现 models/rank/<name>.py（构造签名为 (schema, config)），
@@ -12,9 +12,19 @@
 从 tl 两套 layers 提炼，放在 models/layers/ 供各模型拼装。
 """
 
+from .afm import AFM
+from .autoint import AutoInt
 from .base import RankModelBase
 from .dcn import DCN
 from .deepfm import DeepFM
+from .difm import DIFM
+from .fibinet import FiBiNET
+from .nfm import NFM
+from .pnn import PNN
 from .xdeepfm import xDeepFM
 
-__all__ = ["RankModelBase", "DCN", "DeepFM", "xDeepFM"]
+__all__ = [
+    "RankModelBase",
+    "AFM", "AutoInt", "DCN", "DeepFM", "DIFM", "FiBiNET", "NFM", "PNN",
+    "xDeepFM",
+]

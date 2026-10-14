@@ -9,7 +9,9 @@ __init__ 重新导出旧名字，保证 `from .layers import DNN` 等旧 import 
 
 from .activation import Dice, PSwish, get_activation, gelu2, h_swish, mish
 from .core import DNN, PredictionLayer, SparseEmbedding, l2_normalize
-from .interaction import CIN, FM, CrossNet
+from .interaction import (AFMLayer, CIN, FM, BiInteractionPooling, BilinearInteraction,
+                          CrossNet, InnerProductLayer, InteractingLayer,
+                          OuterProductLayer, SENETLayer)
 from .normalization import LayerNorm
 from .sequence import ActivationUnit, attention_pooling
 
@@ -19,7 +21,9 @@ __all__ = [
     # core
     "DNN", "PredictionLayer", "SparseEmbedding", "l2_normalize",
     # interaction
-    "CIN", "FM", "CrossNet",
+    "CIN", "FM", "CrossNet", "BiInteractionPooling", "BilinearInteraction",
+    "InnerProductLayer", "InteractingLayer", "OuterProductLayer", "SENETLayer",
+    "AFMLayer",
     # normalization
     "LayerNorm",
     # sequence

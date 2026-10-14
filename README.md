@@ -34,7 +34,13 @@ flatwhite-torch/
 │   │   │   ├── base.py    # RankModelBase：linear/embedding栈/DNN输入组装
 │   │   │   ├── deepfm.py  # DeepFM（linear + FM + DNN）
 │   │   │   ├── dcn.py     # DCN（CrossNet + DNN，可退化单分支）
-│   │   │   └── xdeepfm.py # xDeepFM（CIN + DNN + linear）
+│   │   │   ├── xdeepfm.py # xDeepFM（CIN + DNN + linear）
+│   │   │   ├── autoint.py # AutoInt（自注意力交互 + DNN）
+│   │   │   ├── fibinet.py # FiBiNET（SENet + 双线性交互 + DNN）
+│   │   │   ├── nfm.py     # NFM（Bi-Interaction + DNN）
+│   │   │   ├── pnn.py     # PNN（乘积层 + DNN）
+│   │   │   ├── afm.py     # AFM（注意力 FM + linear）
+│   │   │   └── difm.py    # DIFM（双路输入感知因子）
 │   │   ├── recall/    # 召回模型迁移位（tl/deepmatch：youtubednn/mind/…）
 │   │   └── multitask/ # 多任务迁移位（esmm/mmoe/ple/sharedbottom）
 │   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
@@ -47,11 +53,18 @@ flatwhite-torch/
 │   ├── example_model.yaml   # registry 驱动的训练配置（model/loss/optimizer）
 │   ├── rank_deepfm.yaml     # DeepFM 示例配置
 │   ├── rank_dcn.yaml        # DCN 示例配置
-│   └── rank_xdeepfm.yaml    # xDeepFM 示例配置
+│   ├── rank_xdeepfm.yaml    # xDeepFM 示例配置
+│   ├── rank_autoint.yaml    # AutoInt 示例配置
+│   ├── rank_fibinet.yaml    # FiBiNET 示例配置
+│   ├── rank_nfm.yaml        # NFM 示例配置
+│   ├── rank_pnn.yaml        # PNN 示例配置
+│   ├── rank_afm.yaml        # AFM 示例配置
+│   └── rank_difm.yaml       # DIFM 示例配置
 └── tests/
     ├── make_synthetic_data.py  # 生成合成 parquet 测试数据
     ├── test_pipeline.py        # 端到端验证脚本（WDL/DSSM）
     └── test_rank_models.py     # 排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
+    └── test_rank_models_batch2.py  # 第二批排序模型验证（6 模型+新算子）
 ```
 
 ## registry + YAML 驱动（新增）
@@ -162,6 +175,30 @@ tl 的 `estimator/`（TF estimator 绑定）、`feature_column.py`（TF 语义�
 
 验证：`python tests/test_rank_models.py --data-root /tmp/fwtest`（registry
 构建、layers 算子单元、三个模型前向+反向、DCN/xDeepFM 退化形态）。
+
+### 第二批排序模型（`models/rank/`）
+
+移植原 `tl/deepcxr` 第二批，同样继承 `RankModelBase` + `@MODELS.register`：
+
+- `autoint`（`rank/autoint.py`）：多头自注意力交互层（`att_layer_num` /
+  `att_embedding_size` / `att_head_num` / `att_res`）+ DNN，att 为空时只有 deep
+- `fibinet`（`rank/fibinet.py`）：SENet 特征加权 + 双线性交互
+  （`bilinear_type`: all/each/interaction，`reduction_ratio`）+ DNN
+- `nfm`（`rank/nfm.py`）：Bi-Interaction 池化（`bi_dropout`）+ DNN
+- `pnn`（`rank/pnn.py`）：乘积层（`use_inner` / `use_outer`，
+  `kernel_type`: mat/vec/num）+ DNN；原实现无 linear 部分，保持一致
+- `afm`（`rank/afm.py`）：注意力 FM（`attention_factor` / `afm_dropout`），
+  `use_attention=false` 时退化为标准 FM
+- `difm`（`rank/difm.py`）：双路输入感知因子 `m_vec + m_bit` 同时加权
+  linear 侧与 FM 侧
+
+新补的通用算子都在 `models/layers/interaction.py`：
+`BiInteractionPooling` / `InteractingLayer` / `SENETLayer` /
+`BilinearInteraction` / `InnerProductLayer` / `OuterProductLayer` /
+`AFMLayer`。
+
+验证：`python tests/test_rank_models_batch2.py --data-root /tmp/fwtest`
+（registry 构建、算子单元+公式断言、六个模型前向+反向、退化形态）。
 
 ## 已知限制 / 风险
 

@@ -1,0 +1,22 @@
+# AFM 排序模型配置
+
+model:
+  name: afm
+  task: binary
+  embedding_dim: 8
+
+  linear_features: [user_id, item_id, cate_id, ctr_7d, price]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+  fm_features: [user_id, item_id, cate_id, click_seq]
+
+  # use_attention=false 时退化为标准 FM
+  use_attention: true
+  attention_factor: 8
+  afm_dropout: 0.0
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

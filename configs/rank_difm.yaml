@@ -1,0 +1,27 @@
+# DIFM 排序模型配置
+
+model:
+  name: difm
+  task: binary
+  embedding_dim: 8
+
+  linear_features: [user_id, item_id, cate_id, ctr_7d, price]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+  fm_features: [user_id, item_id, cate_id, click_seq]
+
+  # 自注意力（原实现 scaling=True）
+  att_embedding_size: 8
+  att_head_num: 8
+  att_res: true
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

@@ -1,0 +1,27 @@
+# PNN 排序模型配置
+
+model:
+  name: pnn
+  task: binary
+  embedding_dim: 8
+
+  # PNN 原实现没有 linear 部分，此处仅用于 dnn/embedding 特征选择
+  linear_features: []
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+  fm_features: [user_id, item_id, cate_id, click_seq]
+
+  # 乘积层开关与外积 kernel 类型（mat / vec / num）
+  use_inner: true
+  use_outer: false
+  kernel_type: mat
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3
