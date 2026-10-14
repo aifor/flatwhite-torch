@@ -1,0 +1,27 @@
+# DCN 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# cross_parameterization: vector（原论文默认）/ matrix
+# dnn_hidden_units 为空列表且 cross_num>0 时退化为 Only Cross；
+# cross_num=0 且 dnn 非空时退化为 Only Deep。
+
+model:
+  name: dcn
+  task: binary
+  embedding_dim: 8
+
+  linear_features: [user_id, item_id, cate_id, ctr_7d, price]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+
+  cross_num: 2
+  cross_parameterization: vector
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

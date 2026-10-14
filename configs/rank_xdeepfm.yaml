@@ -1,0 +1,28 @@
+# xDeepFM 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# cin_layer_size 为空列表时退化为 linear + dnn；
+# split_half=true 时除最后一层外每层 size 必须为偶数。
+
+model:
+  name: xdeepfm
+  task: binary
+  embedding_dim: 8
+
+  linear_features: [user_id, item_id, cate_id, ctr_7d, price]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+  fm_features: [user_id, item_id, cate_id, click_seq]
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+  cin_layer_size: [64, 64]
+  cin_split_half: true
+  cin_activation: relu
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

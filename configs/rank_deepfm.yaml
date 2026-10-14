@@ -1,0 +1,27 @@
+# DeepFM 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# 用法：schema = schema_from_yaml("configs/example_schema.yaml")
+#       model = MODELS.get("deepfm")(schema, yaml.safe_load(open("configs/rank_deepfm.yaml"))["model"])
+
+model:
+  name: deepfm
+  task: binary
+  embedding_dim: 8
+
+  # linear 部分：稀疏查标量权重 + 连续特征线性加权
+  linear_features: [user_id, item_id, cate_id, ctr_7d, price]
+  # dnn/embedding 部分
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+  # FM 显式交叉用的特征（默认 = dnn_features 中的非 dense 特征）
+  fm_features: [user_id, item_id, cate_id, click_seq]
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

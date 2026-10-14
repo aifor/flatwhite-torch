@@ -21,20 +21,50 @@ flatwhite-torch/
 │   ├── data/          # torch 数据层
 │   │   ├── dataset.py     # IterableDataset（多 worker 按 row group 分片）+ collate_batch
 │   │   └── transforms.py  # pad_or_trunc / 稀疏 id 哈希（对齐原 base_dataparser 语义）
-│   ├── models/        # 模型（nn.Module）
-│   │   ├── layers.py  # DNN / SparseEmbedding / PredictionLayer / l2_normalize
+│   ├── models/        # 模型（nn.Module，统一走 registry.MODELS 注册）
+│   │   ├── layers/    # 通用组件（由原 layers.py 单文件升级为包，旧 import 不变）
+│   │   │   ├── activation.py   # Dice/PSwish/HSwish/Mish/Gelu2（移植 tl 语义）
+│   │   │   ├── core.py         # DNN / SparseEmbedding / PredictionLayer
+│   │   │   ├── interaction.py  # FM / CrossNet(vector+matrix) / CIN
+│   │   │   ├── normalization.py# LayerNorm
+│   │   │   └── sequence.py     # DIN attention 池化（ActivationUnit）
 │   │   ├── wdl.py     # Wide & Deep（region gate + bias tower，移植原 wdl_v2.py）
-│   │   └── dssm.py    # 双塔召回（移植原 deepmatch dssm.py）
+│   │   ├── dssm.py    # 双塔召回（移植原 deepmatch dssm.py）
+│   │   ├── rank/      # 排序模型（tl/deepcxr）
+│   │   │   ├── base.py    # RankModelBase：linear/embedding栈/DNN输入组装
+│   │   │   ├── deepfm.py  # DeepFM（linear + FM + DNN）
+│   │   │   ├── dcn.py     # DCN（CrossNet + DNN，可退化单分支）
+│   │   │   └── xdeepfm.py # xDeepFM（CIN + DNN + linear）
+│   │   ├── recall/    # 召回模型迁移位（tl/deepmatch：youtubednn/mind/…）
+│   │   └── multitask/ # 多任务迁移位（esmm/mmoe/ple/sharedbottom）
+│   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
 │   ├── losses/        # 损失函数（移植原 loss_util.py 常用损失）
 │   └── train/         # 训练入口
 │       ├── dataloader.py  # schema -> DataLoader 组装
 │       └── train.py       # 训练主循环骨架（含 DDP 说明）
 ├── configs/
-│   └── example_schema.yaml  # 示例特征配置
+│   ├── example_schema.yaml  # 示例特征配置
+│   ├── example_model.yaml   # registry 驱动的训练配置（model/loss/optimizer）
+│   ├── rank_deepfm.yaml     # DeepFM 示例配置
+│   ├── rank_dcn.yaml        # DCN 示例配置
+│   └── rank_xdeepfm.yaml    # xDeepFM 示例配置
 └── tests/
     ├── make_synthetic_data.py  # 生成合成 parquet 测试数据
-    └── test_pipeline.py        # 端到端验证脚本
+    ├── test_pipeline.py        # 端到端验证脚本（WDL/DSSM）
+    └── test_rank_models.py     # 排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
 ```
+
+## registry + YAML 驱动（新增）
+
+搬新模型 = 三步：`models/<x>.py` 实现（构造签名 `(schema, config)`）
+→ `@MODELS.register("<name>")` 注册 → 写个 YAML（如 `configs/example_model.yaml`）。
+训练入口 `train/train.py` 只认注册名，不再按模型名硬编码：
+
+    python -m flatwhite_torch.train.train --schema configs/example_schema.yaml \
+        --data-root /data/train --train-config configs/example_model.yaml
+
+损失（binary_ce/focal/bound_bce/mse/huber/inbatch_softmax）和
+优化器（adam/adamw/sgd/adagrad）同样走 `LOSSES` / `OPTIMIZERS` 注册表。
 
 ## 迁移四阶段规划
 
@@ -76,6 +106,8 @@ python tests/make_synthetic_data.py --out /tmp/fwtest
 
 # 2. 跑端到端验证（parquet -> batch -> WDL/DSSM 前向 -> loss -> 反向）
 python tests/test_pipeline.py --data-root /tmp/fwtest
+# 2b. 跑排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
+python tests/test_rank_models.py --data-root /tmp/fwtest
 
 # 3. 训练（单机）
 python -m flatwhite_torch.train.train \
@@ -109,6 +141,27 @@ torchrun --nproc_per_node=8 -m flatwhite_torch.train.train \
 - `loss_type="softmax"`：batch 内 softmax（InfoNCE），见 `losses.inbatch_softmax_loss`
 - `loss_type="logistic"`：内积 / temperature 后接 sigmoid 二分类
 - `encode_user` / `encode_item` 可独立调用，用于推理时向量导出
+
+### 第一批排序模型（`models/rank/`）
+
+移植原 `tl/deepcxr` 第一批（特征交互经典三件套），统一继承 `RankModelBase`
+（构造签名 `(schema, config)`，`forward(batch)` 返回 `{"logit", "prob"}`）：
+
+- `deepfm`（`rank/deepfm.py`）：linear + FM 二阶交叉 + DNN，`fm_features`
+  指定参与显式交叉的特征（默认 = dnn 非 dense 特征）
+- `dcn`（`rank/dcn.py`）：CrossNet（vector/matrix 参数化，`cross_num` 层）
+  + DNN，可退化为 only-cross / only-deep
+- `xdeepfm`（`rank/xdeepfm.py`）：CIN（`cin_layer_size`/`cin_split_half`）
+  + DNN + linear，cin 为空时退化为 linear + DNN
+
+通用组件在 `models/layers/`：`FM` / `CrossNet` / `CIN`（interaction.py，
+与原 TF 实现逐行对照过的语义）、`Dice` / `PSwish` / `HSwish` / `Mish`
+（activation.py）、DIN attention 池化（sequence.py）。
+tl 的 `estimator/`（TF estimator 绑定）、`feature_column.py`（TF 语义）、
+`contrib/rnn.py`（torch 原生覆盖）不迁移。
+
+验证：`python tests/test_rank_models.py --data-root /tmp/fwtest`（registry
+构建、layers 算子单元、三个模型前向+反向、DCN/xDeepFM 退化形态）。
 
 ## 已知限制 / 风险
 
