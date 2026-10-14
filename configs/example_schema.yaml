@@ -1,0 +1,67 @@
+# 示例特征 schema：覆盖 sparse / dense / seq / identity 四类特征 + 二分类标签
+label:
+  name: label
+  value_type: float32
+  task: binary
+
+# hive 分区列（目录编码，如 dt=2026-10-14）
+partition_cols: [dt]
+
+# 样本过滤条件，会下推到 parquet 读取层（谓词下推）
+filters:
+  - [is_train, "==", 1]
+
+features:
+  # ---- 稀疏特征 ----
+  - name: user_id
+    type: sparse
+    value_type: int64
+    group: user_profile
+    hash_bucket: 1000000
+  - name: item_id
+    type: sparse
+    value_type: int64
+    group: obj_info
+    hash_bucket: 500000
+  - name: cate_id
+    type: sparse
+    value_type: string
+    group: obj_info
+    hash_bucket: 10000
+  - name: is_train
+    type: identity
+    value_type: int64
+    group: ctx_base
+
+  # ---- 连续特征 ----
+  - name: ctr_7d
+    type: dense
+    value_type: float32
+    group: user_dense
+    transform: log
+  - name: price
+    type: dense
+    value_type: float32
+    group: obj_dense
+    transform: norm
+    transform_params: {mean: 50.0, std: 30.0}
+
+  # ---- 序列特征 ----
+  - name: click_seq
+    type: seq
+    value_type: int64
+    group: user_seq
+    hash_bucket: 500000
+    max_len: 20
+  - name: pay_seq
+    type: seq
+    value_type: string
+    group: user_seq
+    hash_bucket: 100000
+    max_len: 10
+
+  # ---- ID 特征 ----
+  - name: scene_id
+    type: identity
+    value_type: int64
+    group: scene_info
