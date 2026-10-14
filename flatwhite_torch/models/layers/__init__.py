@@ -13,7 +13,8 @@ from .interaction import (AFMLayer, CIN, FM, BiInteractionPooling, BilinearInter
                           CrossNet, InnerProductLayer, InteractingLayer,
                           OuterProductLayer, SENETLayer)
 from .normalization import LayerNorm
-from .sequence import ActivationUnit, attention_pooling
+from .sequence import (ActivationUnit, AUGRU, AUGRUCell, FGCNNLayer,
+                       TransformerBlock, attention_pooling)
 
 __all__ = [
     # activation
@@ -27,5 +28,6 @@ __all__ = [
     # normalization
     "LayerNorm",
     # sequence
-    "ActivationUnit", "attention_pooling",
+    "ActivationUnit", "attention_pooling", "AUGRUCell", "AUGRU",
+    "TransformerBlock", "FGCNNLayer",
 ]

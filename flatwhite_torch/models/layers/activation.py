@@ -4,7 +4,8 @@
 移植原 flatwhite tl/deepcxr/layers/activation.py 语义：
     - Dice：DIN 的数据自适应激活。原实现 = BatchNormalization(axis=-1,
       center=False, scale=False) + sigmoid 门控 + 可学习 alpha；
-      torch 版对 2D 输入用 BatchNorm1d(affine=False) 等价实现。
+      torch 版把输入展平到 2D 后用 BatchNorm1d(affine=False) 等价实现，
+      支持任意 (..., D) 输入。
     - PSwish：x * sigmoid(beta * x)，beta 可学习，初始化为 1。
     - HSwish：x * relu6(x + 3) / 6，无参数。
     - Mish：x * tanh(softplus(x))，无参数。
@@ -25,7 +26,8 @@ class Dice(nn.Module):
     """Dice 激活：alpha * (1 - sigmoid(BN(x))) * x + sigmoid(BN(x)) * x。
 
     对齐原 TF 实现：BN 不学 center/scale，alpha 初始化为 0。
-    仅支持 2D 输入 (B, D)，BN 在特征维上做。
+    支持 N-D 输入 (..., D)，BN 在最后一维上做（等价于把前面
+    的维度展平后用 BatchNorm1d）。
     """
 
     def __init__(self, input_dim: int, epsilon: float = 1e-9):
@@ -34,11 +36,14 @@ class Dice(nn.Module):
         self.alphas = nn.Parameter(torch.zeros(input_dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.dim() != 2:
-            raise ValueError(f"Dice 仅支持 2D 输入，实际: {tuple(x.shape)}")
-        x_norm = self.bn(x)
+        if x.dim() < 2:
+            raise ValueError(f"Dice 需要至少 2D 输入，实际: {tuple(x.shape)}")
+        shape = x.shape
+        x2 = x.reshape(-1, shape[-1])
+        x_norm = self.bn(x2)
         x_p = torch.sigmoid(x_norm)
-        return self.alphas * (1.0 - x_p) * x + x_p * x
+        out = self.alphas * (1.0 - x_p) * x2 + x_p * x2
+        return out.reshape(shape)
 
 
 class PSwish(nn.Module):

@@ -1,0 +1,29 @@
+# DIEN 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# GRU 兴趣抽取 + AUGRU 兴趣演化（attention 调制 update gate）
+
+model:
+  name: dien
+  task: binary
+  embedding_dim: 8
+
+  sequence_features: [click_seq]
+  target_features: [item_id]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+
+  gru_type: AUGRU        # GRU / AUGRU / AGRU / AIGRU
+  gru_hidden_dim: 8
+
+  att_hidden_units: [64, 16]
+  att_activation: dice
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

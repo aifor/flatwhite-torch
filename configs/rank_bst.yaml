@@ -1,0 +1,27 @@
+# BST 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# 目标拼到行为序列首位 -> Transformer 编码 -> 取目标位置输出
+
+model:
+  name: bst
+  task: binary
+  embedding_dim: 8
+
+  sequence_features: [click_seq]
+  target_features: [item_id]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+
+  transformer_num: 1
+  att_head_num: 4        # 必须整除 embedding_dim
+  transformer_dropout: 0.1
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

@@ -124,13 +124,67 @@ class RankModelBase(nn.Module):
 
     def _dnn_input(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
         """DNN 输入：embedding concat + 连续特征。"""
+        return self._dnn_input_excluding(batch, ())
+
+    def _dnn_input_excluding(self, batch: Dict[str, torch.Tensor],
+                             exclude: tuple) -> torch.Tensor:
+        """DNN 输入（排除 exclude 中的特征名）。
+
+        序列模型用：行为序列不直接进 DNN，而是经 attention/GRU/
+        Transformer 提炼成兴趣向量后再拼进来。
+        """
         parts = [self._emb_vec(s, batch) for s in self.dnn_specs
                  if s.feature_type in (FeatureType.SPARSE,
                                        FeatureType.SEQ,
-                                       FeatureType.IDENTITY)]
+                                       FeatureType.IDENTITY)
+                 and s.name not in exclude]
         dense_specs = [s for s in self.dnn_specs
                        if s.feature_type == FeatureType.DENSE]
         if dense_specs:
             idx = [self.schema.dense.index(s) for s in dense_specs]
             parts.append(batch["dense"][:, idx])
         return torch.cat(parts, dim=1)
+
+    def _dnn_input_dim_excluding(self, exclude: tuple = ()) -> int:
+        """_dnn_input_excluding 对应的输入维度。"""
+        n_emb = sum(1 for s in self.dnn_specs
+                    if s.feature_type in (FeatureType.SPARSE,
+                                          FeatureType.SEQ,
+                                          FeatureType.IDENTITY)
+                    and s.name not in exclude)
+        n_dense = sum(1 for s in self.dnn_specs
+                      if s.feature_type == FeatureType.DENSE)
+        return self.embedding_dim * n_emb + n_dense
+
+    # ---------------- 序列模型公共 helper ----------------
+    def _seq_spec(self, name: str) -> FeatureSpec:
+        spec = self.schema.get(name)
+        if spec is None or spec.feature_type != FeatureType.SEQ:
+            raise ValueError(f"序列特征 {name!r} 不存在或不是 SEQ 类型")
+        return spec
+
+    def _seq_embeds(self, name: str,
+                    batch: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """序列逐位置 embedding：(B, T, D)，padding 位置为 0 向量。"""
+        spec = self._seq_spec(name)
+        ids = batch[f"seq:{spec.name}"]
+        return self.seq_emb[spec.name].emb(ids)
+
+    def _seq_mask(self, name: str,
+                  batch: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """序列 mask：(B, T) float，1=有效，0=padding。"""
+        spec = self._seq_spec(name)
+        return batch[f"seq:{spec.name}:mask"]
+
+    def _seq_lengths(self, name: str,
+                     batch: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """序列有效长度：(B,) long，至少为 1（pack 用）。"""
+        return self._seq_mask(name, batch).sum(dim=1).long().clamp(min=1)
+
+    def _target_vec(self, name: str,
+                    batch: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """目标特征向量：(B, D)，DIN/DIEN/BST/DSIN 的 attention query。"""
+        spec = self.schema.get(name)
+        if spec is None:
+            raise ValueError(f"目标特征 {name!r} 不存在")
+        return self._emb_vec(spec, batch)

@@ -27,11 +27,11 @@ flatwhite-torch/
 │   │   │   ├── core.py         # DNN / SparseEmbedding / PredictionLayer
 │   │   │   ├── interaction.py  # FM / CrossNet(vector+matrix) / CIN
 │   │   │   ├── normalization.py# LayerNorm
-│   │   │   └── sequence.py     # DIN attention 池化（ActivationUnit）
+│   │   │   └── sequence.py     # DIN attention 池化 / AUGRU / TransformerBlock / FGCNNLayer
 │   │   ├── wdl.py     # Wide & Deep（region gate + bias tower，移植原 wdl_v2.py）
 │   │   ├── dssm.py    # 双塔召回（移植原 deepmatch dssm.py）
 │   │   ├── rank/      # 排序模型（tl/deepcxr）
-│   │   │   ├── base.py    # RankModelBase：linear/embedding栈/DNN输入组装
+│   │   │   ├── base.py    # RankModelBase：linear/embedding栈/DNN输入组装/序列helper
 │   │   │   ├── deepfm.py  # DeepFM（linear + FM + DNN）
 │   │   │   ├── dcn.py     # DCN（CrossNet + DNN，可退化单分支）
 │   │   │   ├── xdeepfm.py # xDeepFM（CIN + DNN + linear）
@@ -40,7 +40,12 @@ flatwhite-torch/
 │   │   │   ├── nfm.py     # NFM（Bi-Interaction + DNN）
 │   │   │   ├── pnn.py     # PNN（乘积层 + DNN）
 │   │   │   ├── afm.py     # AFM（注意力 FM + linear）
-│   │   │   └── difm.py    # DIFM（双路输入感知因子）
+│   │   │   ├── difm.py    # DIFM（双路输入感知因子）
+│   │   │   ├── din.py     # DIN（目标 attention 激活行为序列）
+│   │   │   ├── dien.py    # DIEN（GRU 抽取 + AUGRU/AGRU/AIGRU 演化）
+│   │   │   ├── bst.py     # BST（Transformer 行为序列编码）
+│   │   │   ├── dsin.py    # DSIN（会话内 attention + 会话间 BiGRU）
+│   │   │   └── fgcnn.py   # FGCNN（CNN 特征生成 + DNN + linear）
 │   │   ├── recall/    # 召回模型迁移位（tl/deepmatch：youtubednn/mind/…）
 │   │   └── multitask/ # 多任务迁移位（esmm/mmoe/ple/sharedbottom）
 │   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
@@ -59,12 +64,18 @@ flatwhite-torch/
 │   ├── rank_nfm.yaml        # NFM 示例配置
 │   ├── rank_pnn.yaml        # PNN 示例配置
 │   ├── rank_afm.yaml        # AFM 示例配置
-│   └── rank_difm.yaml       # DIFM 示例配置
+│   ├── rank_difm.yaml       # DIFM 示例配置
+│   ├── rank_din.yaml        # DIN 示例配置
+│   ├── rank_dien.yaml       # DIEN 示例配置
+│   ├── rank_bst.yaml        # BST 示例配置
+│   ├── rank_dsin.yaml       # DSIN 示例配置
+│   └── rank_fgcnn.yaml      # FGCNN 示例配置
 └── tests/
     ├── make_synthetic_data.py  # 生成合成 parquet 测试数据
     ├── test_pipeline.py        # 端到端验证脚本（WDL/DSSM）
-    └── test_rank_models.py     # 排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
-    └── test_rank_models_batch2.py  # 第二批排序模型验证（6 模型+新算子）
+    ├── test_rank_models.py     # 第一批排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
+    ├── test_rank_models_batch2.py  # 第二批排序模型验证（6 模型+新算子）
+    └── test_rank_models_batch3.py  # 第三批序列模型验证（5 模型+序列算子）
 ```
 
 ## registry + YAML 驱动（新增）
@@ -199,6 +210,42 @@ tl 的 `estimator/`（TF estimator 绑定）、`feature_column.py`（TF 语义�
 
 验证：`python tests/test_rank_models_batch2.py --data-root /tmp/fwtest`
 （registry 构建、算子单元+公式断言、六个模型前向+反向、退化形态）。
+
+### 第三批序列模型（`models/rank/`）
+
+移植原 `tl/deepcxr/models/sequence/` + `models/fgcnn.py`，同样继承
+`RankModelBase` + `@MODELS.register`。序列输入约定：`sequence_features`
+指定行为序列特征名（SEQ 类型），`target_features` 指定目标特征名
+（其 embedding 做 attention query），batch key 为 `seq:<name>` /
+`seq:<name>:mask`（1=有效，0=padding）：
+
+- `din`（`rank/din.py`）：DIN，目标 attention 激活行为序列
+  （`att_hidden_units` / `att_activation`），hist 拼进 DNN
+- `dien`（`rank/dien.py`）：DIEN，GRU 兴趣抽取 + 兴趣演化
+  （`gru_type`: GRU / AUGRU / AGRU / AIGRU，`gru_hidden_dim`）；
+  原实现的 auxiliary loss 需负采样序列，当前数据链路不提供，暂不实现
+- `bst`（`rank/bst.py`）：BST，目标拼到序列首位 -> Transformer 编码
+  （`transformer_num` / `att_head_num`）-> 取目标位置输出
+- `dsin`（`rank/dsin.py`）：DSIN，`session_features` 为按时间顺序的多个
+  SEQ 特征；会话内 Transformer + attention -> 会话间 BiGRU ->
+  attention；空 session 自动置零，不出 NaN
+- `fgcnn`（`rank/fgcnn.py`）：FGCNN，CNN 在 fm embedding 栈上生成组合
+  特征（`conv_kernel_width` / `conv_filters` / `new_maps` /
+  `pooling_width`，四个 list 等长，池化后高度不能归零）+
+  pairwise 内积 + DNN + linear
+
+新补的通用组件都在 `models/layers/sequence.py`：`AUGRUCell` / `AUGRU`
+（padding 步不更新隐状态）、`TransformerBlock`（可学习位置编码 +
+多头自注意力，padding mask 全 True 保护）、`FGCNNLayer`
+（conv -> tanh -> pooling -> 1x1 重组，逐层收集新特征，
+`output_dim` 属性供组装 DNN）。另：`Dice` 激活已支持 N-D 输入
+（attention MLP 是 3D 的）。
+
+验证：`python tests/test_rank_models_batch3.py --schema
+configs/example_schema.yaml`（registry 构建、AUGRU mask 正确性、
+Transformer padding 隔离、FGCNN 输出维度、padding 位 attention
+权重为 0、五个模型前向+反向、DIEN 四种 gru_type、DSIN 空 session、
+DIN 双序列）。
 
 ## 已知限制 / 风险
 

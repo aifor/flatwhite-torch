@@ -1,0 +1,26 @@
+# DIN 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# 行为序列 click_seq -> 目标 item_id 的 attention 激活
+
+model:
+  name: din
+  task: binary
+  embedding_dim: 8
+
+  sequence_features: [click_seq]
+  target_features: [item_id]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+
+  att_hidden_units: [64, 32]
+  att_activation: dice
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

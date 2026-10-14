@@ -1,0 +1,31 @@
+# DSIN 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# 会话内 Transformer + attention -> 会话间 BiGRU -> attention
+# 说明：session_features 是按时间顺序的多个 SEQ 特征，这里用
+# click_seq / pay_seq 两个序列特征演示"多 session"机制
+
+model:
+  name: dsin
+  task: binary
+  embedding_dim: 8
+
+  session_features: [click_seq, pay_seq]
+  target_features: [item_id]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq, pay_seq]
+
+  att_head_num: 4
+  transformer_dropout: 0.1
+
+  att_hidden_units: [64, 32]
+  att_activation: dice
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

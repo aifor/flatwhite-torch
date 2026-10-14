@@ -1,0 +1,30 @@
+# FGCNN 排序模型配置（配合 configs/example_schema.yaml 的特征）
+# CNN 在 embedding 矩阵上生成组合特征 -> 拼 DNN
+
+model:
+  name: fgcnn
+  task: binary
+  embedding_dim: 8
+
+  linear_features: [user_id, item_id, cate_id, ctr_7d, price]
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price]
+  fm_features: [user_id, item_id, cate_id]
+
+  # 卷积配置：四个 list 等长；kernel 宽不超过特征域数，
+  # 池化后高度不能归零（fm_features 只有 3 个域，用单层小核演示）
+  conv_kernel_width: [2]
+  conv_filters: [8]
+  new_maps: [2]
+  pooling_width: [1]
+
+  dnn_hidden_units: [128, 64]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: bce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3
