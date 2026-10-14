@@ -1,0 +1,29 @@
+# MIND 多兴趣召回模型配置
+# 行为序列 -> 动态路由胶囊(k_max 个兴趣) -> DNN -> LabelAwareAttention
+
+model:
+  name: mind
+  embedding_dim: 16
+
+  user_features: [user_id]
+  sequence_features: [hist_item_id]
+  item_feature: item_id
+
+  k_max: 4            # 最大兴趣数
+  dynamic_k: true     # 按 log2(hist_len+1) 自适应兴趣数
+  p: 100.0            # attention 锐化指数；>=100 时硬选最相关兴趣
+
+  user_dnn_hidden_units: [64, 32]
+  dnn_activation: swish
+  dnn_dropout: 0.0
+  dnn_use_bn: false
+
+  temperature: 0.05
+  loss_type: softmax
+
+train:
+  loss: inbatch_softmax
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

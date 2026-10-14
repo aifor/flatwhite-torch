@@ -1,0 +1,30 @@
+# ComiRec 多兴趣召回模型配置
+# interest_extractor: sa（自注意力）| dr（动态路由）
+
+model:
+  name: comirec
+  embedding_dim: 16
+
+  user_features: [user_id]
+  sequence_features: [hist_item_id]
+  item_feature: item_id
+
+  k_max: 4
+  interest_extractor: sa
+  add_pos: true       # sa 模式是否加正弦位置编码
+  p: 100.0
+
+  user_dnn_hidden_units: [64, 32]
+  dnn_activation: relu
+  dnn_dropout: 0.0
+  dnn_use_bn: false
+
+  temperature: 0.05
+  loss_type: softmax
+
+train:
+  loss: inbatch_softmax
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

@@ -10,6 +10,12 @@
       （可学习位置编码 + 多头自注意力 + 前馈 + 残差）
     - FGCNNLayer：FGCNN 的卷积特征生成层（conv -> tanh -> pooling ->
       1x1 重组，逐层收集新特征）
+    - CapsuleLayer / LabelAwareAttention / adaptive_interest_num /
+      mask_user_embedding：MIND/ComiRec 的多兴趣胶囊与动态路由
+      （移植原 tl/deepmatch/layers/core.py 语义）
+    - SinusoidalPositionEncoding：ComiRec-S A 的正弦位置编码
+    - SelfMultiHeadAttention / QueryAttentionPooling / UserAttention /
+      DynamicMultiRNN：SDM 的序列建模组件
 
 注意：原 tl/deepcxr/contrib/rnn.py 是 TF 的 RNN 封装，torch 原生
 nn.GRU/nn.LSTM/nn.Transformer 已覆盖，不搬。
@@ -17,10 +23,12 @@ nn.GRU/nn.LSTM/nn.Transformer 已覆盖，不搬。
 
 from __future__ import annotations
 
+import math
 from typing import List, Optional
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .activation import get_activation
 
@@ -278,3 +286,305 @@ class FGCNNLayer(nn.Module):
             feats.append(x.flatten(start_dim=1))
             x = recomb(x)  # 1x1 重组，供下一层用
         return torch.cat(feats, dim=1)
+
+
+# ---------------------------------------------------------------------------
+# MIND / ComiRec：多兴趣胶囊与动态路由
+# ---------------------------------------------------------------------------
+
+def squash(inputs: torch.Tensor, eps: float = 1e-9) -> torch.Tensor:
+    """胶囊 squash 非线性：s = ||x||^2 / (1 + ||x||^2) * x / ||x||。
+
+    移植原 tl/deepmatch/layers/core.py squash。
+    """
+    norm_sq = (inputs ** 2).sum(dim=-1, keepdim=True)
+    scale = norm_sq / (1.0 + norm_sq) / torch.sqrt(norm_sq + eps)
+    return scale * inputs
+
+
+class CapsuleLayer(nn.Module):
+    """动态路由胶囊层（MIND/ComiRec-DR 的多兴趣抽取）。
+
+    移植原 tl/deepmatch/layers/core.py CapsuleLayer 语义：
+        行为序列 embedding (B, T, E_in) 经双线性映射 S(E_in, E_out)，
+        用 3 轮动态路由聚成 k_max 个兴趣胶囊 (B, k_max, E_out)。
+
+    Args:
+        input_units: 行为 embedding 维度 E_in
+        out_units: 兴趣胶囊维度 E_out
+        max_len: 行为序列最大长度 T
+        k_max: 最大兴趣数
+        iteration_times: 路由迭代轮数（默认 3）
+        init_std: 路由 logit 初始化标准差
+    """
+
+    def __init__(self, input_units: int, out_units: int, max_len: int,
+                 k_max: int, iteration_times: int = 3, init_std: float = 1.0):
+        super().__init__()
+        self.input_units = input_units
+        self.out_units = out_units
+        self.max_len = max_len
+        self.k_max = k_max
+        self.iteration_times = iteration_times
+        self.init_std = init_std
+        self.bilinear = nn.Linear(input_units, out_units, bias=False)
+        nn.init.trunc_normal_(self.bilinear.weight, std=init_std)
+
+    def forward(self, behavior_embedding: torch.Tensor,
+                seq_len: torch.Tensor,
+                k_user: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """behavior_embedding: (B, T, E_in)；seq_len: (B,) 有效长度；
+        k_user: (B,) 动态兴趣数（dynamic_k 时传入）。
+
+        返回 (B, k_max, E_out) 的兴趣胶囊。
+        """
+        bsz, tlen, _ = behavior_embedding.shape
+        device = behavior_embedding.device
+        # (B, T, E_out) -> (B, T, 1, E_out)
+        mapped = self.bilinear(behavior_embedding).unsqueeze(2)
+        mapped_ng = mapped.detach()
+
+        # 序列 mask：(B, T, 1, 1)，padding 位置为 0
+        seq_mask = (torch.arange(tlen, device=device).unsqueeze(0)
+                    < seq_len.unsqueeze(1)).float().view(bsz, tlen, 1, 1)
+
+        routing_logits = torch.empty(bsz, tlen, self.k_max, 1,
+                                     device=device).normal_(
+                                         std=self.init_std).detach()
+        if k_user is not None:
+            interest_mask = (torch.arange(self.k_max, device=device)
+                             .unsqueeze(0) < k_user.unsqueeze(1)
+                             ).float().view(bsz, 1, self.k_max, 1)
+            routing_logits = torch.where(interest_mask > 0.5,
+                                         routing_logits,
+                                         torch.full_like(routing_logits,
+                                                         -2 ** 31))
+
+        interest_capsules = None
+        for i in range(self.iteration_times):
+            weight = torch.softmax(routing_logits, dim=2) * seq_mask  # B,T,K,1
+            use_mapped = mapped if i == self.iteration_times - 1 \
+                else mapped_ng
+            # Z = sum_T weight * mapped -> (B, 1, K, E)
+            z = (weight * use_mapped).sum(dim=1, keepdim=True)
+            interest_capsules = squash(z)
+            if i < self.iteration_times - 1:
+                delta = (interest_capsules * use_mapped).sum(
+                    dim=-1, keepdim=True)  # (B, T, K, 1)
+                routing_logits = routing_logits + delta
+        return interest_capsules.view(bsz, self.k_max, self.out_units)
+
+
+class LabelAwareAttention(nn.Module):
+    """目标感知的多兴趣聚合（MIND/ComiRec）。
+
+    移植原 tl/deepmatch/layers/core.py LabelAwareAttention：
+        w_j = (v_j · e_target)^p，经 softmax（或 p>=100 时硬选）
+        得到最终用户向量 sum_j w_j * v_j。
+
+    Args:
+        k_max: 兴趣数
+        pow_p: 注意力锐化指数（原实现默认 100 即硬选最相关兴趣）
+    """
+
+    def __init__(self, k_max: int, pow_p: float = 100.0):
+        super().__init__()
+        self.k_max = k_max
+        self.pow_p = float(pow_p)
+
+    def forward(self, keys: torch.Tensor, query: torch.Tensor,
+                k_user: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """keys: (B, K, D) 兴趣向量；query: (B, D) 目标 item 向量；
+        k_user: (B,) 有效兴趣数（dynamic_k 时传入）。
+
+        返回 (B, D) 的聚合用户向量。
+        """
+        weight = (keys * query.unsqueeze(1)).sum(dim=-1, keepdim=True)  # B,K,1
+        weight = torch.pow(weight, self.pow_p)
+        if k_user is not None:
+            kmask = (torch.arange(self.k_max, device=keys.device).unsqueeze(0)
+                     < k_user.unsqueeze(1)).float().unsqueeze(-1)  # B,K,1
+            weight = torch.where(kmask > 0.5, weight,
+                                 torch.full_like(weight, -2 ** 32 + 1))
+        if self.pow_p >= 100:
+            idx = weight.squeeze(-1).argmax(dim=1)  # (B,)
+            bidx = torch.arange(keys.shape[0], device=keys.device)
+            return keys[bidx, idx]
+        weight = torch.softmax(weight, dim=1)
+        return (keys * weight).sum(dim=1)
+
+
+def adaptive_interest_num(hist_len: torch.Tensor, k_max: int) -> torch.Tensor:
+    """动态兴趣数：clip(log2(hist_len + 1), 1, k_max)。
+
+    移植原 tl/deepmatch/models/mind.py adaptive_interest_num。
+    """
+    k = torch.log1p(hist_len.float()) / math.log(2.0)
+    return k.clamp(1.0, float(k_max)).long()
+
+
+def mask_user_embedding(user_vecs: torch.Tensor,
+                        k_user: torch.Tensor) -> torch.Tensor:
+    """把超过各用户有效兴趣数的胶囊置零（dynamic_k 场景）。
+
+    移植原 tl/deepmatch/layers/core.py MaskUserEmbedding（原实现仅在
+    非训练时 mask；torch 版统一 mask，与 LabelAwareAttention 的 k_user
+    掩码语义一致）。
+    """
+    k_max = user_vecs.shape[1]
+    mask = (torch.arange(k_max, device=user_vecs.device).unsqueeze(0)
+            < k_user.unsqueeze(1)).float().unsqueeze(-1)
+    return user_vecs * mask
+
+
+class SinusoidalPositionEncoding(nn.Module):
+    """正弦位置编码（ComiRec-SA 的 add_pos）。
+
+    原 tl/deepcxr/layers PositionEncoding 为可学习/正弦两种；
+    这里用无需参数的正弦版本，加到行为序列 embedding 上。
+    """
+
+    def __init__(self, embedding_dim: int, max_len: int = 512):
+        super().__init__()
+        pe = torch.zeros(max_len, embedding_dim)
+        pos = torch.arange(max_len).unsqueeze(1).float()
+        div = torch.exp(torch.arange(0, embedding_dim, 2).float()
+                        * -(math.log(10000.0) / embedding_dim))
+        pe[:, 0::2] = torch.sin(pos * div)
+        pe[:, 1::2] = torch.cos(pos * div[:pe[:, 1::2].shape[1]])
+        self.register_buffer("pe", pe)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x: (B, T, D)。返回 x + 位置编码。"""
+        tlen = x.shape[1]
+        if tlen > self.pe.shape[0]:
+            raise ValueError(f"序列长度 {tlen} 超过位置编码上限")
+        return x + self.pe[:tlen].unsqueeze(0)
+
+
+# ---------------------------------------------------------------------------
+# SDM：序列建模组件
+# ---------------------------------------------------------------------------
+
+class QueryAttentionPooling(nn.Module):
+    """query 引导的序列 attention 池化（SDM 的 AttentionSequencePoolingLayer）。
+
+    score = MLP([q, k, q-k, q*k]) -> masked softmax -> 加权和。
+    与 DIN 的 attention_pooling 区别：这里用可学习的打分 MLP 输出
+    logits 再做 softmax（DIN 用 sigmoid 打分直接加权）。
+    """
+
+    def __init__(self, embedding_dim: int,
+                 hidden_units: List[int] = (64, 32),
+                 activation: str = "tanh", dropout: float = 0.0):
+        super().__init__()
+        layers, in_dim = [], embedding_dim * 4
+        for u in hidden_units:
+            layers.append(nn.Linear(in_dim, u))
+            layers.append(get_activation(activation))
+            if dropout and dropout > 0:
+                layers.append(nn.Dropout(dropout))
+            in_dim = u
+        layers.append(nn.Linear(in_dim, 1))
+        self.scorer = nn.Sequential(*layers)
+
+    def forward(self, query: torch.Tensor, keys: torch.Tensor,
+                mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """query: (B, D)；keys: (B, T, D)；mask: (B, T)，1=有效。
+
+        返回 (B, D)。
+        """
+        q = query.unsqueeze(1).expand_as(keys)
+        scores = self.scorer(torch.cat([q, keys, q - keys, q * keys],
+                                       dim=-1))  # (B, T, 1)
+        if mask is not None:
+            scores = scores.masked_fill(mask.unsqueeze(-1) < 0.5, -1e9)
+        weights = torch.softmax(scores, dim=1)
+        return (weights * keys).sum(dim=1)
+
+
+class UserAttention(nn.Module):
+    """SDM 的 UserAttention：用户向量引导的序列聚合 + 残差。
+
+    out = Dense_act(query + att_out)，对齐原实现 use_res=True 语义。
+    """
+
+    def __init__(self, units: int, activation: str = "swish",
+                 dropout: float = 0.0):
+        super().__init__()
+        self.pooling = QueryAttentionPooling(units, activation=activation,
+                                             dropout=dropout)
+        self.dense = nn.Linear(units, units)
+        self.act = get_activation(activation)
+        self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+
+    def forward(self, query: torch.Tensor, keys: torch.Tensor,
+                mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """query: (B, D)；keys: (B, T, D)。返回 (B, D)。"""
+        att = self.dropout(self.pooling(query, keys, mask))
+        return self.act(self.dense(query + att))
+
+
+class SelfMultiHeadAttention(nn.Module):
+    """因果多头自注意力 + 残差 + LayerNorm（SDM 短期序列建模）。
+
+    移植原 tl/deepmatch/layers/interaction.py SelfMultiHeadAttention
+    （future_binding=True：位置 t 只能看到 <=t；use_layer_norm=True）。
+    """
+
+    def __init__(self, units: int, head_num: int = 4, dropout: float = 0.0):
+        super().__init__()
+        if units % head_num != 0:
+            raise ValueError(f"units({units}) 必须能被 head_num({head_num}) 整除")
+        self.mha = nn.MultiheadAttention(units, head_num, dropout=dropout,
+                                         batch_first=True)
+        self.norm = nn.LayerNorm(units)
+        self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+
+    def forward(self, x: torch.Tensor,
+                mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """x: (B, T, D)；mask: (B, T)，1=有效。返回 (B, T, D)。"""
+        tlen = x.shape[1]
+        causal = torch.triu(torch.ones(tlen, tlen, dtype=torch.bool,
+                                       device=x.device), diagonal=1)
+        key_pad = (mask < 0.5) if mask is not None else None
+        att, _ = self.mha(x, x, x, attn_mask=causal,
+                          key_padding_mask=key_pad, need_weights=False)
+        return self.norm(x + self.dropout(att))
+
+
+class DynamicMultiRNN(nn.Module):
+    """多层 GRU + 残差（SDM 的 DynamicMultiRNN）。
+
+    逐层 pack_padded 处理变长序列；后 num_residual_layers 层做残差连接；
+    层间 dropout。返回最后一层的全序列输出 (B, T, units)。
+    """
+
+    def __init__(self, num_units: int, num_layers: int = 2,
+                 num_residual_layers: int = 1, dropout: float = 0.0):
+        super().__init__()
+        self.num_units = num_units
+        self.num_layers = num_layers
+        self.num_residual_layers = num_residual_layers
+        self.grus = nn.ModuleList(
+            [nn.GRU(num_units, num_units, batch_first=True)
+             for _ in range(num_layers)])
+        self.dropouts = nn.ModuleList(
+            [nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+             for _ in range(num_layers)])
+
+    def forward(self, x: torch.Tensor, seq_len: torch.Tensor) -> torch.Tensor:
+        """x: (B, T, D_in)（D_in 应等于 num_units，SDM 侧先经 Dense 对齐）；
+        seq_len: (B,) 有效长度。返回 (B, T, num_units)。"""
+        lengths = seq_len.clamp(min=1).cpu()
+        for i, (gru, do) in enumerate(zip(self.grus, self.dropouts)):
+            packed = nn.utils.rnn.pack_padded_sequence(
+                x, lengths, batch_first=True, enforce_sorted=False)
+            out, _ = gru(packed)
+            out, _ = nn.utils.rnn.pad_packed_sequence(out, batch_first=True,
+                                                      total_length=x.shape[1])
+            out = do(out)
+            if i >= self.num_layers - self.num_residual_layers:
+                out = out + x  # 残差
+            x = out
+        return x

@@ -1,0 +1,28 @@
+# SDM 序列深度匹配模型配置
+# 长期 prefer 序列 attention + 短期 short 序列 GRU/自注意力，门控融合
+
+model:
+  name: sdm
+  embedding_dim: 16
+  units: 64            # 模型统一维度（item 向量维度也等于 units）
+
+  user_features: [user_id]
+  prefer_seq_features: [prefer_item_id]
+  short_seq_features: [short_item_id]
+  item_feature: item_id
+
+  rnn_layers: 2
+  rnn_num_res: 1
+  num_head: 4
+  dropout_rate: 0.0
+  dnn_activation: swish
+
+  temperature: 0.05
+  loss_type: softmax
+
+train:
+  loss: inbatch_softmax
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

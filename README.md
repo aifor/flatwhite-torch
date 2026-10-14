@@ -27,7 +27,7 @@ flatwhite-torch/
 │   │   │   ├── core.py         # DNN / SparseEmbedding / PredictionLayer
 │   │   │   ├── interaction.py  # FM / CrossNet(vector+matrix) / CIN
 │   │   │   ├── normalization.py# LayerNorm
-│   │   │   └── sequence.py     # DIN attention 池化 / AUGRU / TransformerBlock / FGCNNLayer
+│   │   │   └── sequence.py     # DIN attention 池化 / AUGRU / TransformerBlock / FGCNNLayer / CapsuleLayer / LabelAwareAttention / SDM 序列组件
 │   │   ├── wdl.py     # Wide & Deep（region gate + bias tower，移植原 wdl_v2.py）
 │   │   ├── dssm.py    # 双塔召回（移植原 deepmatch dssm.py）
 │   │   ├── rank/      # 排序模型（tl/deepcxr）
@@ -46,7 +46,12 @@ flatwhite-torch/
 │   │   │   ├── bst.py     # BST（Transformer 行为序列编码）
 │   │   │   ├── dsin.py    # DSIN（会话内 attention + 会话间 BiGRU）
 │   │   │   └── fgcnn.py   # FGCNN（CNN 特征生成 + DNN + linear）
-│   │   ├── recall/    # 召回模型迁移位（tl/deepmatch：youtubednn/mind/…）
+│   │   ├── recall/    # 召回模型（tl/deepmatch）
+│   │   │   ├── base.py       # RecallModelBase：双塔 embedding/序列工具
+│   │   │   ├── youtubednn.py # YouTubeDNN（用户塔 + item id 塔）
+│   │   │   ├── mind.py       # MIND（动态路由多兴趣 + LabelAwareAttention）
+│   │   │   ├── comirec.py    # ComiRec（SA/DR 两种兴趣抽取器）
+│   │   │   └── sdm.py        # SDM（长短期序列门控融合）
 │   │   └── multitask/ # 多任务迁移位（esmm/mmoe/ple/sharedbottom）
 │   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
 │   ├── losses/        # 损失函数（移植原 loss_util.py 常用损失）
@@ -69,13 +74,18 @@ flatwhite-torch/
 │   ├── rank_dien.yaml       # DIEN 示例配置
 │   ├── rank_bst.yaml        # BST 示例配置
 │   ├── rank_dsin.yaml       # DSIN 示例配置
-│   └── rank_fgcnn.yaml      # FGCNN 示例配置
+│   ├── rank_fgcnn.yaml      # FGCNN 示例配置
+│   ├── recall_youtubednn.yaml  # YouTubeDNN 示例配置
+│   ├── recall_mind.yaml        # MIND 示例配置
+│   ├── recall_comirec.yaml     # ComiRec 示例配置
+│   └── recall_sdm.yaml         # SDM 示例配置
 └── tests/
     ├── make_synthetic_data.py  # 生成合成 parquet 测试数据
     ├── test_pipeline.py        # 端到端验证脚本（WDL/DSSM）
     ├── test_rank_models.py     # 第一批排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
     ├── test_rank_models_batch2.py  # 第二批排序模型验证（6 模型+新算子）
-    └── test_rank_models_batch3.py  # 第三批序列模型验证（5 模型+序列算子）
+    ├── test_rank_models_batch3.py  # 第三批序列模型验证（5 模型+序列算子）
+    └── test_recall_models.py   # 第四批召回模型验证（4 模型+胶囊/注意力算子）
 ```
 
 ## registry + YAML 驱动（新增）
@@ -99,10 +109,11 @@ flatwhite-torch/
 | 3. 模型层迁移 | `models/`：WDL、DSSM；`losses/`：BCE/Focal/BoundBCE/MSE/Huber/InBatchSoftmax | ✅ 已完成（代表性模型） |
 | 4. 训练入口重写 | `train/`：DataLoader 组装、训练主循环、DDP 分片说明 | ✅ 骨架已完成 |
 
-原 TF 版中尚未迁移的部分：`modular/modelv2/custom` 下的 DIN/DIEN/MTL/多场景模型、
-`tl/deepcxr` 的 DeepFM/DCN/xDeepFM 系列、`avro_cypher` 密文特征链路、
-在线预估与模型导出（ONNX/TorchScript）。按"一个模型一个 PR"的方式逐个移植，
-每个移植都要做数值对齐（前向输出 diff 容差 1e-5）。
+原 TF 版中尚未迁移的部分：`tl/deepmatch` 的 ncf / fm（较简单，待迁）、
+`tl/deepcxr/models/multitask/`（esmm/mmoe/ple/sharedbottom）、
+`avro_cypher` 密文特征链路、在线预估与模型导出（ONNX/TorchScript）。
+按"一个模型一个 PR"的方式逐个移植，每个移植都要做数值对齐
+（前向输出 diff 容差 1e-5）。
 
 ## parquet IO 设计
 
@@ -246,6 +257,39 @@ configs/example_schema.yaml`（registry 构建、AUGRU mask 正确性、
 Transformer padding 隔离、FGCNN 输出维度、padding 位 attention
 权重为 0、五个模型前向+反向、DIEN 四种 gru_type、DSIN 空 session、
 DIN 双序列）。
+
+### 第四批召回模型（`models/recall/`）
+
+移植原 `tl/deepmatch/models/`，统一继承 `RecallModelBase`
+（构造签名 `(schema, config)`，双塔 `encode_user` / `encode_item`
+独立导出，`forward(batch)` 返回 `{"user_vec", "item_vec", "score"}`，
+训练用 `losses.inbatch_softmax_loss` 做 batch 内 softmax）：
+
+- `youtubednn`（`recall/youtubednn.py`）：用户画像 + 行为序列
+  （masked mean pooling）+ 连续特征 -> DNN -> L2 归一化；
+  item 塔为单个 item id embedding（原实现要求只能 1 个 item 特征）
+- `mind`（`recall/mind.py`）：行为序列 -> `CapsuleLayer` 动态路由
+  聚成 k_max 个兴趣 -> 拼用户其他特征 -> DNN ->
+  `LabelAwareAttention`（目标 item 为 query，`p` 锐化指数）；
+  `dynamic_k` 按 log2(hist_len+1) 自适应兴趣数；
+  `encode_user_interests` 导出 (B, K, D) 供多路 ANN 召回
+- `comirec`（`recall/comirec.py`）：`interest_extractor` 可选
+  `sa`（位置编码 + 自注意力加权）或 `dr`（动态路由），
+  其余与 MIND 相同
+- `sdm`（`recall/sdm.py`）：prefer 长期序列 query attention +
+  short 短期序列（Dense -> 多层 GRU 残差 -> 因果多头自注意力 ->
+  UserAttention），门控融合后 L2 归一化；item 向量维度 = units
+
+新补的通用组件都在 `models/layers/sequence.py`：`CapsuleLayer` /
+`squash` / `LabelAwareAttention` / `adaptive_interest_num` /
+`mask_user_embedding`（MIND/ComiRec）、`SinusoidalPositionEncoding`
+（ComiRec-SA）、`QueryAttentionPooling` / `UserAttention` /
+`SelfMultiHeadAttention`（因果 + LayerNorm）/ `DynamicMultiRNN`
+（多层 GRU + 残差 + pack_padded）（SDM）。
+
+验证：`python tests/test_recall_models.py`（70 项：registry 构建、
+胶囊/squash/label-attention 算子单元、四模型前向+反向+L2 归一化、
+双塔独立导出、dynamic_k mask、in-batch softmax 反向）。
 
 ## 已知限制 / 风险
 

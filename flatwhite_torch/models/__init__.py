@@ -11,7 +11,8 @@
 from ..registry import MODELS
 from .wdl import WideAndDeep
 from .dssm import DSSM
-from . import rank  # noqa: F401 触发排序模型注册（deepfm/dcn/xdeepfm）
+from . import rank  # noqa: F401 触发排序模型注册
+from . import recall  # noqa: F401 触发召回模型注册（youtubednn/mind/comirec/sdm）
 
 MODELS.add("wdl", WideAndDeep)
 MODELS.add("dssm", DSSM)

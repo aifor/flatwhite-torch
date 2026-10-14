@@ -1,0 +1,26 @@
+# YouTubeDNN 召回模型配置
+# user tower：画像稀疏 + 连续 + 行为序列(mean pooling) -> DNN -> L2 归一化
+# item tower：单个 item_id embedding -> L2 归一化
+
+model:
+  name: youtubednn
+  embedding_dim: 16
+
+  user_features: [user_id]
+  sequence_features: [hist_item_id]
+  item_feature: item_id
+
+  user_dnn_hidden_units: [64, 32]
+  dnn_activation: swish
+  dnn_dropout: 0.0
+  dnn_use_bn: false
+
+  temperature: 0.05
+  loss_type: softmax   # softmax -> batch 内 InfoNCE；logistic -> sigmoid 二分类
+
+train:
+  loss: inbatch_softmax
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3
