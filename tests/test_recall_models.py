@@ -20,7 +20,7 @@ from flatwhite_torch.features.config import schema_from_dict
 from flatwhite_torch.losses import inbatch_softmax_loss
 from flatwhite_torch.models.layers.sequence import (
     CapsuleLayer, LabelAwareAttention, adaptive_interest_num, squash)
-from flatwhite_torch.registry import MODELS, build_model
+from flatwhite_torch.models.registry import MODELS, build_model
 
 PASSED, FAILED = 0, 0
 

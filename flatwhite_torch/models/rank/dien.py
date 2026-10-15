@@ -38,7 +38,7 @@ from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
 from ...features.schema import FeatureSchema, FeatureType
 from ...losses.losses import dien_aux_loss
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import (DNN, AUGRU, ActivationUnit, AuxiliaryNet, PredictionLayer, attention_pooling)
 from .base import RankModelBase
 from ...embedding import build_embedding_table

@@ -36,7 +36,7 @@ import torch.distributed as dist
 import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-from ..registry import (MODELS, build_from_config, build_loss,
+from ..models.registry import (MODELS, build_from_config, build_loss,
                          build_model, build_optimizer)
 from ..models import DSSM, WideAndDeep  # noqa: F401（触发模型注册）
 from .dataloader import build_from_schema

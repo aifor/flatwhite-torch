@@ -30,7 +30,7 @@ import flatwhite_torch.models  # noqa: F401 触发模型注册
 from flatwhite_torch.losses import (
     bce_with_aux, binary_ce_with_logits, dien_aux_loss,
 )
-from flatwhite_torch.registry import MODELS
+from flatwhite_torch.models.registry import MODELS
 
 
 def check(name: str, cond: bool):

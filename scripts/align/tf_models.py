@@ -148,3 +148,113 @@ def build_tf_linear_only():
         restore()
     miss = _miss_layers_for_model(model, created, n_expected=1)
     return model, {"miss_linear": miss[0]}
+
+
+def build_tf_autoint():
+    from tl.deepcxr.models.autoint import AutoInt
+    linear_fcs, dnn_fcs = common.make_tf_feature_columns()
+    restore, created = _track_miss_value_layers()
+    try:
+        model = AutoInt(linear_fcs, dnn_fcs,
+                        att_layer_num=3, att_embedding_size=8, att_head_num=2,
+                        att_res=True,
+                        dnn_hidden_units=common.DNN_HIDDEN,
+                        dnn_activation="swish", dnn_dropout=0,
+                        dnn_use_bn=False, task="binary", seed=7)["model"]
+    finally:
+        restore()
+    miss = _miss_layers_for_model(model, created)
+    return model, {"miss_linear": miss[0], "miss_dnn": miss[1]}
+
+
+def build_tf_fibinet():
+    from tl.deepcxr.models.fibinet import FiBiNET
+    linear_fcs, dnn_fcs = common.make_tf_feature_columns()
+    restore, created = _track_miss_value_layers()
+    try:
+        model = FiBiNET(linear_fcs, dnn_fcs,
+                        bilinear_type="interaction", reduction_ratio=3,
+                        dnn_hidden_units=common.DNN_HIDDEN,
+                        dnn_activation="swish", dnn_dropout=0,
+                        task="binary", seed=7)["model"]
+    finally:
+        restore()
+    miss = _miss_layers_for_model(model, created)
+    return model, {"miss_linear": miss[0], "miss_dnn": miss[1]}
+
+
+def build_tf_nfm():
+    from tl.deepcxr.models.nfm import NFM
+    linear_fcs, dnn_fcs = common.make_tf_feature_columns()
+    restore, created = _track_miss_value_layers()
+    try:
+        model = NFM(linear_fcs, dnn_fcs,
+                    dnn_hidden_units=common.DNN_HIDDEN,
+                    bi_dropout=0, dnn_dropout=0,
+                    dnn_activation="swish", task="binary", seed=7)["model"]
+    finally:
+        restore()
+    miss = _miss_layers_for_model(model, created)
+    return model, {"miss_linear": miss[0], "miss_dnn": miss[1]}
+
+
+def build_tf_pnn():
+    """PNN 无 linear 部分：只有 dnn 路径的 1 个 MissValueLayer。"""
+    from tl.deepcxr.models.pnn import PNN
+    _, dnn_fcs = common.make_tf_feature_columns()
+    restore, created = _track_miss_value_layers()
+    try:
+        model = PNN(dnn_fcs,
+                    dnn_hidden_units=common.DNN_HIDDEN,
+                    dnn_dropout=0, dnn_activation="swish",
+                    use_inner=True, use_outter=True, kernel_type="mat",
+                    task="binary", seed=7)["model"]
+    finally:
+        restore()
+    miss = _miss_layers_for_model(model, created, n_expected=1)
+    return model, {"miss_dnn": miss[0]}
+
+
+def build_tf_afm():
+    """AFM：dnn_feature_columns 只含稀疏特征（原实现 support_dense=False，
+    含 DenseFeat 会抛 ValueError）；input_from_feature_columns 先于
+    get_linear_logit 调用，故唯一的 MissValueLayer 是 linear 路径的。"""
+    from tl.deepcxr.feature_column import SparseFeat
+    from tl.deepcxr.models.afm import AFM
+    linear_fcs, _ = common.make_tf_feature_columns()
+    dnn_fcs = [
+        SparseFeat("f1", vocabulary_size=common.VOCAB["f1"],
+                   embedding_dim=common.EMB_DIM),
+        SparseFeat("f2", vocabulary_size=common.VOCAB["f2"],
+                   embedding_dim=common.EMB_DIM),
+    ]
+    restore, created = _track_miss_value_layers()
+    try:
+        model = AFM(linear_fcs, dnn_fcs, attention_factor=8, afm_dropout=0,
+                    seed=7, task="binary")["model"]
+    finally:
+        restore()
+    miss = _miss_layers_for_model(model, created, n_expected=1)
+    return model, {"miss_linear": miss[0]}
+    """仅 linear 部分的 TF 参照（给 wdl 组件级对齐用）：get_linear_logit。"""
+    import tensorflow as tf
+    import tensorflow.keras as keras
+    from tl.deepcxr.feature_column import (
+        SparseFeat, DenseFeat, build_input_features, get_linear_logit)
+    linear_fcs = [
+        SparseFeat("f1", vocabulary_size=common.VOCAB["f1"],
+                   embedding_dim=common.EMB_DIM),
+        SparseFeat("f2", vocabulary_size=common.VOCAB["f2"],
+                   embedding_dim=common.EMB_DIM),
+        DenseFeat("d1", 1),
+    ]
+    restore, created = _track_miss_value_layers()
+    try:
+        features, inputs_list = build_input_features(linear_fcs)
+        logit = get_linear_logit(features, linear_fcs, seed=7,
+                                 prefix="linear", l2_reg=0.00001)
+        model = keras.Model(inputs=inputs_list, outputs=logit)
+    finally:
+        restore()
+    miss = _miss_layers_for_model(model, created, n_expected=1)
+    return model, {"miss_linear": miss[0]}

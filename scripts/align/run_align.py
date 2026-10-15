@@ -10,7 +10,7 @@
 
 运行（需 tf-venv，同时装有 TF 2.21 与 torch）：
     cd scripts/align && ~/workspace/tf-venv/bin/python run_align.py [模型名...]
-    模型名：deepfm dcn xdeepfm dssm wdl ；缺省跑全部。
+    模型名：deepfm dcn xdeepfm dssm wdl autoint fibinet nfm pnn afm ；缺省跑全部。
 """
 from __future__ import annotations
 
@@ -25,7 +25,8 @@ ALIGN_DIR = common.ALIGN_DIR
 TMP = os.path.join(ALIGN_DIR, "_tmp")
 os.makedirs(TMP, exist_ok=True)
 
-ALL_MODELS = ["deepfm", "dcn", "xdeepfm", "dssm", "wdl"]
+ALL_MODELS = ["deepfm", "dcn", "xdeepfm", "dssm", "wdl",
+              "autoint", "fibinet", "nfm", "pnn", "afm"]
 
 
 def _tf_inputs(tf_model, np_batch):
@@ -59,13 +60,28 @@ def align_rank_model(name):
 
     builder_tf = {"deepfm": tf_models.build_tf_deepfm,
                   "dcn": tf_models.build_tf_dcn,
-                  "xdeepfm": tf_models.build_tf_xdeepfm}[name]
+                  "xdeepfm": tf_models.build_tf_xdeepfm,
+                  "autoint": tf_models.build_tf_autoint,
+                  "fibinet": tf_models.build_tf_fibinet,
+                  "nfm": tf_models.build_tf_nfm,
+                  "pnn": tf_models.build_tf_pnn,
+                  "afm": tf_models.build_tf_afm}[name]
     builder_torch = {"deepfm": torch_models.build_torch_deepfm,
                      "dcn": torch_models.build_torch_dcn,
-                     "xdeepfm": torch_models.build_torch_xdeepfm}[name]
+                     "xdeepfm": torch_models.build_torch_xdeepfm,
+                     "autoint": torch_models.build_torch_autoint,
+                     "fibinet": torch_models.build_torch_fibinet,
+                     "nfm": torch_models.build_torch_nfm,
+                     "pnn": torch_models.build_torch_pnn,
+                     "afm": torch_models.build_torch_afm}[name]
     apply = {"deepfm": weight_map.apply_deepfm,
              "dcn": weight_map.apply_dcn,
-             "xdeepfm": weight_map.apply_xdeepfm}[name]
+             "xdeepfm": weight_map.apply_xdeepfm,
+             "autoint": weight_map.apply_autoint,
+             "fibinet": weight_map.apply_fibinet,
+             "nfm": weight_map.apply_nfm,
+             "pnn": weight_map.apply_pnn,
+             "afm": weight_map.apply_afm}[name]
 
     tf_model, miss = builder_tf()
     torch_model, schema, cfg = builder_torch()

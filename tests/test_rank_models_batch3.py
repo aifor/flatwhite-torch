@@ -30,7 +30,7 @@ from flatwhite_torch.losses import binary_ce_with_logits
 from flatwhite_torch.models.layers import (
     AUGRU, FGCNNLayer, TransformerBlock, ActivationUnit, attention_pooling,
 )
-from flatwhite_torch.registry import MODELS
+from flatwhite_torch.models.registry import MODELS
 
 
 def check(name: str, cond: bool):
