@@ -588,3 +588,27 @@ class DynamicMultiRNN(nn.Module):
                 out = out + x  # 残差
             x = out
         return x
+
+
+class AuxiliaryNet(nn.Module):
+    """DIEN 的辅助兴趣抽取监督网络。
+
+    移植原 tl/deepcxr/models/sequence/dien.py auxiliary_loss 的打分网络语义：
+        click_input  = concat(h_t, e_{t+1}^{pos})  -> MLP[100, 50, 1](sigmoid)
+        noclick_input = concat(h_t, e_{t+1}^{neg}) -> 同一网络
+    其中 h_t 是兴趣抽取 GRU 在 t 时刻的隐状态，e_{t+1} 是 t+1 时刻
+    正样本（点击）/负样本（负采样）item 的 embedding。
+    """
+
+    def __init__(self, hidden_dim: int, embedding_dim: int,
+                 hidden_units=(100, 50)):
+        super().__init__()
+        from .core import DNN
+        self.net = DNN(list(hidden_units) + [1], activation="sigmoid",
+                       output_activation="sigmoid",
+                       input_dim=hidden_dim + embedding_dim)
+
+    def forward(self, h_states: torch.Tensor,
+                item_emb: torch.Tensor) -> torch.Tensor:
+        """h_states: (B, T, H)；item_emb: (B, T, D)；返回 (B, T) 匹配概率。"""
+        return self.net(torch.cat([h_states, item_emb], dim=-1)).squeeze(-1)

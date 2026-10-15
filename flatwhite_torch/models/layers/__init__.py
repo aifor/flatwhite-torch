@@ -13,12 +13,12 @@ from .interaction import (AFMLayer, CIN, FM, BiInteractionPooling, BilinearInter
                           CrossNet, InnerProductLayer, InteractingLayer,
                           OuterProductLayer, SENETLayer)
 from .normalization import LayerNorm
-from .sequence import (ActivationUnit, AUGRU, AUGRUCell, CapsuleLayer,
-                       DynamicMultiRNN, FGCNNLayer, LabelAwareAttention,
-                       QueryAttentionPooling, SelfMultiHeadAttention,
-                       SinusoidalPositionEncoding, TransformerBlock,
-                       UserAttention, adaptive_interest_num, attention_pooling,
-                       mask_user_embedding, squash)
+from .sequence import (ActivationUnit, AUGRU, AUGRUCell, AuxiliaryNet,
+                       CapsuleLayer, DynamicMultiRNN, FGCNNLayer,
+                       LabelAwareAttention, QueryAttentionPooling,
+                       SelfMultiHeadAttention, SinusoidalPositionEncoding,
+                       TransformerBlock, UserAttention, adaptive_interest_num,
+                       attention_pooling, mask_user_embedding, squash)
 
 __all__ = [
     # activation
@@ -33,6 +33,7 @@ __all__ = [
     "LayerNorm",
     # sequence
     "ActivationUnit", "attention_pooling", "AUGRUCell", "AUGRU",
+    "AuxiliaryNet",
     "TransformerBlock", "FGCNNLayer", "CapsuleLayer", "LabelAwareAttention",
     "QueryAttentionPooling", "SelfMultiHeadAttention",
     "SinusoidalPositionEncoding", "DynamicMultiRNN", "UserAttention",

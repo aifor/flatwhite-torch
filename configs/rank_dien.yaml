@@ -21,6 +21,11 @@ model:
   dnn_dropout: 0.1
   dnn_use_bn: false
 
+  # auxiliary loss（可选）：开启后需在 schema 里声明与每个 sequence_features
+  # 同名的负采样序列特征（neg_click_seq），数据链路自动解析
+  use_aux_loss: false
+  aux_loss_weight: 1.0
+
 train:
   loss: bce
   optimizer: adam

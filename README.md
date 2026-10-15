@@ -57,7 +57,10 @@ flatwhite-torch/
 │   │   └── multitask/ # 多任务（sharedbottom/mmoe/ple/esmm）
 │   │       ├── base.py       # MultiTaskModelBase：多标签映射
 │   │       ├── sharedbottom.py / mmoe.py / ple.py / esmm.py
-│   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
+│   │   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
+│   ├── export/        # 模型导出
+│   │   ├── __init__.py
+│   │   └── export.py      # DictBatchWrapper + export_torchscript / export_onnx
 │   ├── losses/        # 损失函数（移植原 loss_util.py 常用损失）
 │   └── train/         # 训练入口
 │       ├── dataloader.py  # schema -> DataLoader 组装
@@ -89,7 +92,10 @@ flatwhite-torch/
     ├── test_rank_models.py     # 第一批排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
     ├── test_rank_models_batch2.py  # 第二批排序模型验证（6 模型+新算子）
     ├── test_rank_models_batch3.py  # 第三批序列模型验证（5 模型+序列算子）
-    └── test_recall_models.py   # 第四批召回模型验证（4 模型+胶囊/注意力算子）
+    ├── test_recall_models.py   # 第四批召回模型验证（4 模型+胶囊/注意力算子）
+    ├── test_multitask_models.py# 第五批多任务验证（4 模型+fm/ncf）
+    ├── test_dien_auxloss.py    # DIEN auxiliary loss 验证（21 项）
+    └── test_export.py          # 导出验证（TorchScript/ONNX，14 项）
 ```
 
 ## registry + YAML 驱动（新增）
@@ -114,9 +120,8 @@ flatwhite-torch/
 | 4. 训练入口重写 | `train/`：DataLoader 组装、训练主循环、DDP 分片说明 | ✅ 骨架已完成 |
 
 原 TF 版中尚未迁移的部分：`avro_cypher` 密文特征链路、
-在线预估与模型导出（ONNX/TorchScript）、TF 数值对齐（前向输出
-diff 容差 1e-5，上线前必须做）、大规模稀疏 embedding 的 torchrec
-方案、DIEN auxiliary loss（需负采样数据链路）。
+大规模稀疏 embedding 的 torchrec 方案。TF 数值对齐见下节
+"TF 数值对齐计划"（调研已完成，逐模型对齐待做）。
 按"一个模型一个 PR"的方式逐个移植。
 
 ## parquet IO 设计
@@ -147,6 +152,9 @@ python tests/make_synthetic_data.py --out /tmp/fwtest
 python tests/test_pipeline.py --data-root /tmp/fwtest
 # 2b. 跑排序模型验证（registry/layers/deepfm/dcn/xdeepfm）
 python tests/test_rank_models.py --data-root /tmp/fwtest
+# 2c. DIEN auxiliary loss / 导出验证（无需 parquet）
+python tests/test_dien_auxloss.py
+python tests/test_export.py
 
 # 3. 训练（单机）
 python -m flatwhite_torch.train.train \
@@ -238,7 +246,7 @@ tl 的 `estimator/`（TF estimator 绑定）、`feature_column.py`（TF 语义�
   （`att_hidden_units` / `att_activation`），hist 拼进 DNN
 - `dien`（`rank/dien.py`）：DIEN，GRU 兴趣抽取 + 兴趣演化
   （`gru_type`: GRU / AUGRU / AGRU / AIGRU，`gru_hidden_dim`）；
-  原实现的 auxiliary loss 需负采样序列，当前数据链路不提供，暂不实现
+  auxiliary loss 见"第六批"（`use_aux_loss` + `neg_<seq>` 负采样特征）
 - `bst`（`rank/bst.py`）：BST，目标拼到序列首位 -> Transformer 编码
   （`transformer_num` / `att_head_num`）-> 取目标位置输出
 - `dsin`（`rank/dsin.py`）：DSIN，`session_features` 为按时间顺序的多个
@@ -340,4 +348,73 @@ in-batch softmax 反向、ncf 前向反向+独立导出、extra_labels
 2. 密文特征链路（原 `avro_cypher_dataparser`）未迁移：parquet 没有行级加密语义，
    需要单独设计列加密或入库前解密方案。
 3. 原 TF 图模式中的 `tf.cond` 等动态逻辑，移植到 torch 时需逐个检查语义。
-4. 每个新移植的模型上线前必须做数值对齐和线上 metric 灰度对比。
+4. 每个新移植的模型上线前必须做数值对齐和线上 metric 灰度对比（见下节
+   "TF 数值对齐计划"）。
+
+### 第六批：DIEN auxiliary loss + 模型导出
+
+DIEN auxiliary loss（对齐原 `tl/deepcxr/models/sequence/dien.py`
+`use_negsampling` 语义）：
+- 开关：`use_aux_loss`（默认 False，关闭时行为与旧版完全一致）、
+  `aux_loss_weight`（默认 1.0）
+- 数据约定：schema 中为每个 `sequence_features` 声明同名的负采样
+  序列特征（`neg_<seq_name>`，SEQ 类型），数据链路自动解析为
+  `batch["seq:neg_<name>"]`，无需改代码
+- 机制：兴趣抽取 GRU 的 t 时刻隐状态经 `AuxiliaryNet`
+ （MLP[100,50,1]+sigmoid）预测 t+1 时刻正/负样本匹配概率，
+  `dien_aux_loss` 监督兴趣表示；forward 返回 `out["aux_loss"]`
+- 训练：损失用 `bce_with_aux`（`LOSSES` 注册名），train 循环自动把
+  `out["aux_loss"]` 按 `aux_loss_weight` 并入主损失；
+  `aux_loss_weight=0` 或无 aux_loss 时退化为普通 BCE
+
+模型导出（`flatwhite_torch/export/`）：
+- `export_torchscript(model, sample_batch, path, method="trace"/"script",
+  forward_fn=None)`：dict-batch 经 `DictBatchWrapper` 打包成 tuple
+  输入；`forward_fn="encode_user"/"encode_item"` 可单独导出双塔
+  （离线建 ANN 索引用）
+- `export_onnx(..., dynamic_axes=None)`：默认 batch 维动态，序列变长
+  通过 `dynamic_axes={"seq:click_seq": {1: "seq_len"}}` 指定；
+  trace 会剪掉模型未使用的输入（如 `sparse:*:len`、`label`），
+  推理时按 ONNX session 的实际输入名喂数据
+- 注意：DIEN 这类有 pack/pad 数据依赖控制流的序列模型，trace
+  可能失真，导出建议用 `method="script"` 或直接部署 torch 模型
+
+验证：`python tests/test_dien_auxloss.py`（21 项：aux 前向/反向、
+aux_net 与 GRU 梯度、关闭时主干一致性、weight=0 退化、T=1 边界、
+缺 neg 特征报错）；`python tests/test_export.py`（14 项：
+deepfm/dssm 双塔 TorchScript 导出对结果、ONNX 导出 +
+onnxruntime 推理对结果 + 动态 batch）。
+
+## TF 数值对齐计划
+
+上线前必做。本节是调研结论（2026-10-15 实测），不是完整对齐报告。
+
+### 原库 TF 版本
+- `install_env.sh`：`tensorflow==2.5.1`（TF2 系，Python 3.8）
+- `requirements.txt`：TF 2.8 生态（`tensorflow-io==0.25.0`、
+  `tensorflow-addons==0.18.0`、`keras==2.8.0` 等）
+
+### 本机实测结论
+- TF 2.5.1 在 Python 3.12 下无 wheel，装不上。
+- TF 2.21.0 可安装并 `import` 成功（pip 需 `TMPDIR` 绕开 /tmp
+  的 512M 限制，下载约 5 分钟）；CPU 可跑，CUDA 不可用。
+- 对齐可行性冒烟：同权重 Dense+ReLU 在 TF 2.21 / torch 2.14
+  下前向 max diff = 0.0，对齐链路走得通。
+
+### 建议的对齐方案（逐模型）
+1. 环境二选一：
+   - 本机 TF 2.21：适合快速验证前向语义一致；
+   - Python 3.8 + TF 2.5.1 的 docker（与原版完全一致）：
+     做最终上线确认用。
+2. 数据：固定种子造合成数据，同一份 numpy batch 同时喂
+   TF 侧和 torch 侧，排除数据链路差异。
+3. 权重：二选一
+   - 写 TF 变量名 -> torch `state_dict` 的映射表，加载同一份权重
+     后比前向（推荐，定位准）；
+   - 相同随机种子初始化，比相对误差（快，但初始化器实现差异
+     会引入噪声）。
+4. 粒度：先分层对（embedding 输出 -> 各交互层 -> DNN），再端到端
+   对 logit/prob；容差 1e-5（float32 累积误差）。
+5. 范围控制：只抽 forward 做对齐，不跑原训练入口——原代码依赖
+   `tensorflow-io/addons` 等旧配套库，直接跑全链路要先做 compat 适配。
+6. 上线前：数值对齐通过 + 线上 metric 灰度对比，两者缺一不可。

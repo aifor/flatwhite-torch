@@ -146,3 +146,39 @@ class MultiTaskLoss(nn.Module):
             total = sum(w * per_task[t] for w, t in
                         zip(self.task_weights, self.task_names))
         return total, per_task
+
+
+def dien_aux_loss(click_prop: torch.Tensor, noclick_prop: torch.Tensor,
+                  mask: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
+    """DIEN auxiliary loss（torch 版）。
+
+    对齐原 tl/deepcxr/models/sequence/dien.py auxiliary_loss 语义：
+    用 t 时刻的兴趣隐状态 h_t 预测 t+1 时刻正样本（点击）/负样本
+    （负采样）的匹配概率，监督兴趣抽取 GRU 学到有效的兴趣表示。
+
+    Args:
+        click_prop: (B, T) 正样本匹配概率；noclick_prop: (B, T) 负样本匹配概率
+        mask: (B, T) float，有效位置为 1
+
+    与原实现的一点差异：原实现对 (B*T) 全量取均值（含 mask 掉的 0），
+    这里按有效位置数归一化，数值差一个常数倍数，不影响优化方向。
+    """
+    click = -torch.log(click_prop.clamp(eps, 1 - eps)) * mask
+    noclick = -torch.log((1 - noclick_prop).clamp(eps, 1 - eps)) * mask
+    denom = mask.sum().clamp(min=1.0)
+    return (click + noclick).sum() / denom
+
+
+def bce_with_aux(logit: torch.Tensor, label: torch.Tensor,
+                 aux_loss: torch.Tensor | None = None,
+                 aux_loss_weight: float = 1.0) -> torch.Tensor:
+    """BCE 主损失 + DIEN auxiliary loss（可开关）。
+
+    模型 forward 在 out["aux_loss"] 里给出 auxiliary loss（启用时），
+    train 循环把它透传进来；aux_loss_weight=0 或 aux_loss=None 时
+    退化为普通 binary_ce_with_logits。
+    """
+    loss = binary_ce_with_logits(logit, label)
+    if aux_loss is not None and float(aux_loss_weight) > 0:
+        loss = loss + float(aux_loss_weight) * aux_loss
+    return loss
