@@ -23,8 +23,9 @@ flatwhite-torch/
 │   │   └── transforms.py  # pad_or_trunc / 稀疏 id 哈希（对齐原 base_dataparser 语义）
 │   ├── embedding/     # 稀疏 embedding 后端（统一接口 + factory）
 │   │   ├── base.py            # BaseEmbeddingTable 抽象接口
-│   │   ├── factory.py         # build_embedding_table：torch/torchrec/auto 选择
-│   │   └── torchrec_backend.py# TorchRecEmbeddingBag（TBE，需 GPU + fbgemm-gpu）
+│   │   ├── factory.py         # build_embedding_table：torch/torchrec/dynamic/auto 选择
+│   │   ├── torchrec_backend.py# TorchRecEmbeddingBag（TBE，需 GPU + fbgemm-gpu）
+│   │   └── dynamic.py         # DynamicEmbeddingTable：动态哈希表（20 亿 key 空间 + 按覆盖度裁剪）
 │   ├── models/        # 模型（nn.Module，统一走 models.registry.MODELS 注册）
 │   │   ├── base.py    # ModelBase：取数/组装/linear 公共逻辑（Rank/Recall 基类继承它）
 │   │   ├── registry.py# 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
@@ -433,11 +434,13 @@ parser 里没有任何密码学代码。
 |---|---|
 | `torch` | 强制 nn.Embedding（原 `SparseEmbedding` 语义） |
 | `torchrec` | 强制 torchrec `EmbeddingBagCollection`（TBE，MEAN pooling）；不可用时按 `torchrec_fallback` 降级（默认 true，警告）或报错 |
-| `auto`（默认） | `hash_bucket >= torchrec_min_buckets`（默认 1e6）且 torchrec 可用时用 torchrec，否则用 torch |
+| `dynamic` | 强制动态哈希表（见下节）：key 空间无界、存储稀疏、可按覆盖度裁剪 |
+| `auto`（默认） | `hash_bucket >= torchrec_min_buckets`（默认 1e6）且 torchrec 可用时用 torchrec，否则用 torch；不自动选 dynamic |
 
 相关配置项：`torchrec_min_buckets`、`torchrec_fallback`、
-`torchrec_quant`（fp32/fp16/int8）、`torchrec_device`（cpu/cuda）。
-示例见 `configs/embedding_torchrec.yaml`。
+`torchrec_quant`（fp32/fp16/int8）、`torchrec_device`（cpu/cuda）、
+`dynamic_init_capacity`（默认 1024）、`dynamic_init_std`（默认 0.01）。
+示例见 `configs/embedding_torchrec.yaml`、`configs/embedding_dynamic.yaml`。
 
 默认行为与原来完全一致：小表走 nn.Embedding，旧权重、旧测试不受影响。
 注意切换后端后 `state_dict` 结构不同（TBE 为分表结构），权重不可直接迁移，
@@ -454,6 +457,33 @@ parser 里没有任何密码学代码。
   因此 torchrec 分支代码按官方 API 编写但未在本机实测，
   `tests/test_torchrec_embedding.py` 在 torchrec 不可用时自动 skip 并断言降级行为，
   上 GPU 环境后请先跑该测试的 torchrec 分支验证。
+
+### 动态哈希 embedding（dynamic 后端）
+
+对应原库 `tl/deepcxr/layers/dy_embedding.py` 的动态 embedding 语义
+（TFRA dynamic embedding：无哈希冲突、按需分配）的 torch 版实现，
+见 `flatwhite_torch/embedding/dynamic.py`。
+
+| 维度 | torch | torchrec | dynamic |
+|---|---|---|---|
+| key 空间 | `hash_bucket` 截断（有冲突） | 无界 | 无界（int64 原始 id） |
+| 存储 | 固定 `num_buckets × dim` | 固定表（可分片/量化） | 稀疏：只存见过的 key |
+| 增长 | 不支持 | 不支持 | 容量满翻倍扩容 |
+| 裁剪 | 不支持 | 不支持 | `prune(min_freq)` / `prune(keep_ratio)` 按覆盖度裁剪 |
+| CPU 可用 | 是 | 否（需 fbgemm-gpu） | 是 |
+| 梯度 | 稠密 | 稀疏（TBE） | 稀疏（`sparse=True`，配 SparseAdam） |
+
+核心语义：
+- 训练时 unseen key 自动分配新行（dict 映射 + 紧凑 `nn.Embedding`），
+  batch 内 `torch.unique` 去重后查表；频次按训练 forward 累加；
+- `freeze()` 后转推理：unseen key 映射为零向量，不再分配；
+  `eval()` 模式同样不分配；
+- 推理裁剪流程：`freeze()` → `prune(min_freq=5)`（或 `keep_ratio=0.8`）
+  → `export_mapping("mapping.json")` 供 serving → `save("table.pt")`；
+- 扩容会替换底层参数对象：训练中途扩容后需重建优化器
+  （建议把 `dynamic_init_capacity` 设大，或只在 warmup 期让表增长）。
+
+测试见 `tests/test_dynamic_embedding.py`（41 项）。
 
 ### 第六批：DIEN auxiliary loss + 模型导出
 

@@ -1,0 +1,29 @@
+# 动态哈希 embedding 配置示例：key 空间无界、存储稀疏
+#
+# 适用场景：key 总规模可达 20 亿以上（int64），但实际出现的 key 稀疏；
+# 只为训练中见过的 key 分配存储行，无哈希冲突。
+#
+# 后端选择（embedding_backend）：
+#   torch    - 强制 nn.Embedding（hash 截断，大小固定）
+#   torchrec - 强制 torchrec TBE（需 GPU + fbgemm-gpu）
+#   dynamic  - 本示例：动态哈希表（CPU 可用）
+#   auto     - 默认；按 torchrec_min_buckets 阈值选 torch/torchrec，
+#              不会自动选 dynamic（dynamic 需显式指定）
+model: deepfm
+
+embedding_backend: dynamic
+
+# dynamic 后端参数
+dynamic_init_capacity: 4096   # 初始容量，满时翻倍扩容
+dynamic_init_std: 0.01        # 新行 trunc_normal 初始化 std
+
+# 其余为 deepfm 常规配置（略，见 configs/rank_deepfm.yaml）
+embedding_dim: 16
+dnn_hidden_units: [256, 128]
+
+# 推理裁剪流程（代码示例）：
+#   table.freeze()                                   # 冻结增长，转推理
+#   stats = table.prune(min_freq=5)                  # 裁掉频次 < 5 的 key
+#   # 或 stats = table.prune(keep_ratio=0.8)          # 保留 top 80% 覆盖度
+#   table.export_mapping("mapping.json")             # 导出 key->idx 供 serving
+#   table.save("table.pt")                           # 保存权重+映射+频次

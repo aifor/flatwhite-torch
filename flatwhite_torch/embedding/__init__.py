@@ -10,11 +10,13 @@
 """
 
 from .base import BaseEmbeddingTable
+from .dynamic import DynamicEmbeddingTable
 from .factory import build_embedding_table
 from .torchrec_backend import TORCHREC_AVAILABLE, TorchRecEmbeddingBag
 
 __all__ = [
     "BaseEmbeddingTable",
+    "DynamicEmbeddingTable",
     "build_embedding_table",
     "TORCHREC_AVAILABLE",
     "TorchRecEmbeddingBag",
