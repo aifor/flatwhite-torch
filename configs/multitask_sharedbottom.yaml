@@ -1,0 +1,28 @@
+# SharedBottom 多任务模型配置
+# 用法：schema = schema_from_yaml("configs/example_schema.yaml")  # 需加 extra_labels
+#       model = MODELS.get("sharedbottom")(schema, yaml.safe_load(open("configs/multitask_sharedbottom.yaml"))["model"])
+
+model:
+  name: sharedbottom
+  embedding_dim: 8
+
+  # 多任务约定：任务名 / 任务类型 / 标签列 / loss 权重
+  task_names: [ctr, cvr]
+  task_types: [binary, binary]
+  task_label_names: [ctr_label, cvr_label]
+  task_loss_weights: [1.0, 1.0]
+
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+
+  bottom_dnn_hidden_units: [64, 32]
+  tower_dnn_hidden_units: [32]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: multitask
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

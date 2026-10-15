@@ -1,0 +1,32 @@
+# ESMM 多任务模型配置（CTR × CVR 全空间建模）
+# 用法：schema = schema_from_yaml("configs/example_schema.yaml")  # 需加 extra_labels
+#       model = MODELS.get("esmm")(schema, yaml.safe_load(open("configs/multitask_esmm.yaml"))["model"])
+#
+# 注意：ESMM 的第二个任务输出是 pCTCVR = pCTR * pCVR（概率而非 logit），
+# 训练时 loss 侧需对 ctcvr 用 prob 形式 BCE：
+#   loss = MultiTaskLoss(task_names=["ctr", "ctcvr"],
+#                        task_pred_keys={"ctr": "ctr_logit", "ctcvr": "ctcvr"},
+#                        prob_tasks=["ctcvr"])
+
+model:
+  name: esmm
+  embedding_dim: 8
+
+  task_names: [ctr, ctcvr]
+  task_types: [binary, binary]
+  task_label_names: [ctr_label, ctcvr_label]
+  task_loss_weights: [1.0, 1.0]
+
+  dnn_features: [user_id, item_id, cate_id, ctr_7d, price, click_seq]
+
+  tower_dnn_hidden_units: [64, 32]
+  dnn_activation: relu
+  dnn_dropout: 0.1
+  dnn_use_bn: false
+
+train:
+  loss: multitask
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

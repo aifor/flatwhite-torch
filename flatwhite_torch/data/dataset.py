@@ -15,7 +15,8 @@
        dense   -> (B, Nd) FloatTensor
        seq     -> (B, max_len) LongTensor + mask
        identity-> (B, Ni) LongTensor
-       label   -> (B,) FloatTensor
+       label   -> (B,) FloatTensor（主标签）
+       label:<name> -> (B,) FloatTensor（extra_labels，多任务用）
 """
 
 from __future__ import annotations
@@ -70,6 +71,9 @@ class ParquetIterableDataset(IterableDataset):
 
     def _parse_row(self, raw: Dict[str, list], i: int) -> Dict:
         row = {"label": float(raw[self.schema.label.name][i])}
+        # 多任务标签：batch["label:<name>"]
+        for ls in self.schema.extra_labels:
+            row[f"label:{ls.name}"] = float(raw[ls.name][i])
         for spec in self.schema.features:
             v = raw[spec.name][i]
             if spec.feature_type == FeatureType.SPARSE:
@@ -88,6 +92,9 @@ def collate_batch(rows: List[Dict], schema: FeatureSchema) -> Dict[str, torch.Te
     batch: Dict[str, torch.Tensor] = {}
     batch["label"] = torch.tensor([r["label"] for r in rows],
                                   dtype=torch.float32)
+    for ls in schema.extra_labels:
+        key = f"label:{ls.name}"
+        batch[key] = torch.tensor([r[key] for r in rows], dtype=torch.float32)
 
     for spec in schema.sparse:
         seqs = [r[spec.name] for r in rows]

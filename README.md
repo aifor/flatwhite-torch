@@ -51,8 +51,12 @@ flatwhite-torch/
 │   │   │   ├── youtubednn.py # YouTubeDNN（用户塔 + item id 塔）
 │   │   │   ├── mind.py       # MIND（动态路由多兴趣 + LabelAwareAttention）
 │   │   │   ├── comirec.py    # ComiRec（SA/DR 两种兴趣抽取器）
-│   │   │   └── sdm.py        # SDM（长短期序列门控融合）
-│   │   └── multitask/ # 多任务迁移位（esmm/mmoe/ple/sharedbottom）
+│   │   │   ├── sdm.py        # SDM（长短期序列门控融合）
+│   │   │   ├── fm.py         # FMRecall（embedding 求和 + 内积）
+│   │   │   └── ncf.py        # NCF（GMF + MLP 融合）
+│   │   └── multitask/ # 多任务（sharedbottom/mmoe/ple/esmm）
+│   │       ├── base.py       # MultiTaskModelBase：多标签映射
+│   │       ├── sharedbottom.py / mmoe.py / ple.py / esmm.py
 │   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
 │   ├── losses/        # 损失函数（移植原 loss_util.py 常用损失）
 │   └── train/         # 训练入口
@@ -109,11 +113,11 @@ flatwhite-torch/
 | 3. 模型层迁移 | `models/`：WDL、DSSM；`losses/`：BCE/Focal/BoundBCE/MSE/Huber/InBatchSoftmax | ✅ 已完成（代表性模型） |
 | 4. 训练入口重写 | `train/`：DataLoader 组装、训练主循环、DDP 分片说明 | ✅ 骨架已完成 |
 
-原 TF 版中尚未迁移的部分：`tl/deepmatch` 的 ncf / fm（较简单，待迁）、
-`tl/deepcxr/models/multitask/`（esmm/mmoe/ple/sharedbottom）、
-`avro_cypher` 密文特征链路、在线预估与模型导出（ONNX/TorchScript）。
-按"一个模型一个 PR"的方式逐个移植，每个移植都要做数值对齐
-（前向输出 diff 容差 1e-5）。
+原 TF 版中尚未迁移的部分：`avro_cypher` 密文特征链路、
+在线预估与模型导出（ONNX/TorchScript）、TF 数值对齐（前向输出
+diff 容差 1e-5，上线前必须做）、大规模稀疏 embedding 的 torchrec
+方案、DIEN auxiliary loss（需负采样数据链路）。
+按"一个模型一个 PR"的方式逐个移植。
 
 ## parquet IO 设计
 
@@ -290,6 +294,44 @@ DIN 双序列）。
 验证：`python tests/test_recall_models.py`（70 项：registry 构建、
 胶囊/squash/label-attention 算子单元、四模型前向+反向+L2 归一化、
 双塔独立导出、dynamic_k mask、in-batch softmax 反向）。
+
+### 第五批多任务模型（`models/multitask/`）+ 召回补齐
+
+移植原 `tl/deepcxr/models/multitask/`，统一继承 `MultiTaskModelBase`
+（`RankModelBase` 子类，构造签名 `(schema, config)`；`forward(batch)`
+返回 `{task: prob, f"{task}_logit": logit}`）：
+
+- `sharedbottom`：共享 bottom DNN + 各任务独立 tower + 输出头
+- `mmoe`：`num_experts` 个 expert DNN + 每个任务独立 gate
+  （softmax）加权融合 + tower
+- `ple`：`num_levels` 层 CGC；每层任务特定 expert + 共享 expert，
+  任务门融合（本任务 expert + 共享 expert），非最后一层另有
+  共享门输出给下一层
+- `esmm`：CTR/CVR 双 tower，`pCTCVR = pCTR * pCVR` 全空间建模；
+  要求恰好 2 个 binary 任务；CVR tower 只通过 CTCVR 乘积间接学到
+
+多标签数据约定：主标签走 `batch["label"]`，其余任务标签列在
+schema 里声明为 `extra_labels`（见 `configs/example_schema.yaml`
+的写法），数据链路拼成 `batch["label:<name>"]`；模型用
+`task_labels(batch)` 按 `task_label_names` 取出各任务标签。
+
+多任务 loss：`losses.MultiTaskLoss`（`LOSSES` 注册名 `multitask`）：
+按 `task_loss_weights` 加权求和，支持 `use_uncertainty=True`
+的不确定性加权；ESMM 的 ctcvr 输出是概率而非 logit，用
+`prob_tasks=["ctcvr"]` 走 BCE 形式。
+
+召回补齐（`models/recall/`）：
+- `fm_recall`：user 侧各稀疏特征 embedding 求和 -> L2 归一化，
+  内积 / temperature 打分；支持 logistic / softmax
+- `ncf`：GMF（逐元素相乘）+ MLP（拼接进 DNN）融合；两侧 GMF
+  总维度自动对齐；最后有融合层故非严格双塔，`encode_user` /
+  `encode_item` 返回拼接表示（近似，供 ANN 导出）
+
+验证：`python tests/test_multitask_models.py`（80 项：registry 构建、
+四模型前向+反向、加权 loss 手工验算、uncertainty 模式、ESMM
+`pCTCVR=pCTR*pCVR` 数值断言、回归任务类型、fm L2 归一化 +
+in-batch softmax 反向、ncf 前向反向+独立导出、extra_labels
+端到端数据链路）。
 
 ## 已知限制 / 风险
 

@@ -82,9 +82,19 @@ def schema_from_dict(cfg: Dict[str, Any]) -> FeatureSchema:
             )
         )
     filters = [tuple(x) for x in (cfg.get("filters", []) or [])]
+    extra_labels = []
+    for lc in cfg.get("extra_labels", []) or []:
+        extra_labels.append(
+            LabelSpec(
+                name=lc.get("name", "label"),
+                value_type=_as_value_type(lc.get("value_type", "float32")),
+                task=lc.get("task", "binary"),
+            )
+        )
     return FeatureSchema(
         features=features,
         label=label,
+        extra_labels=extra_labels,
         partition_cols=list(cfg.get("partition_cols", []) or []),
         filters=filters,
     )

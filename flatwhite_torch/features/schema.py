@@ -73,9 +73,13 @@ class FeatureSchema:
 
     包含：特征列表、标签定义、分区列、过滤条件。
     由 configs/*.yaml 加载（见 features/config.py）。
+
+    多任务场景：主标签用 label，其余任务的标签列放在 extra_labels，
+    数据链路会把它们拼成 batch["label:<name>"]。
     """
     features: List[FeatureSpec] = field(default_factory=list)
     label: LabelSpec = field(default_factory=LabelSpec)
+    extra_labels: List[LabelSpec] = field(default_factory=list)
     partition_cols: List[str] = field(default_factory=list)
     # 样本过滤条件：[(列名, 操作符, 值)]，如 [("is_train", "==", 1)]
     # 会被下推到 parquet 读取层做谓词过滤。
@@ -110,9 +114,14 @@ class FeatureSchema:
     def feature_names(self) -> List[str]:
         return [f.name for f in self.features]
 
+    @property
+    def label_names(self) -> List[str]:
+        """全部标签列名：主标签 + extra_labels（多任务用）。"""
+        return [self.label.name] + [l.name for l in self.extra_labels]
+
     def to_arrow_projection(self) -> List[str]:
         """返回读取 parquet 时需要投列的列名（含标签列和分区列）。"""
-        cols = self.feature_names + [self.label.name]
+        cols = self.feature_names + self.label_names
         for c in self.partition_cols:
             if c not in cols:
                 cols.append(c)

@@ -1,0 +1,30 @@
+# NCF 召回模型配置
+# 用法：schema = schema_from_yaml("configs/example_schema.yaml")
+#       model = MODELS.get("ncf")(schema, yaml.safe_load(open("configs/recall_ncf.yaml"))["model"])
+#
+# 注意：NCF 最后有 GMF/MLP 融合层，不是严格双塔；
+# encode_user/encode_item 返回拼接表示（近似），精确打分以 forward 的 score 为准。
+
+model:
+  name: ncf
+  embedding_dim: 16  # 基类占位，NCF 用下面两套独立维度
+  temperature: 0.05
+  loss_type: logistic
+
+  user_features: [user_id, cate_id]
+  item_feature: item_id
+
+  user_gmf_embedding_dim: 8
+  user_mlp_embedding_dim: 8
+  item_mlp_embedding_dim: 8
+  dnn_hidden_units: [64, 32]
+  dnn_activation: swish
+  dnn_dropout: 0.0
+  dnn_use_bn: false
+
+train:
+  loss: binary_ce
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3

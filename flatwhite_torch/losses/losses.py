@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 
@@ -70,3 +71,78 @@ def inbatch_softmax_loss(user_vec: torch.Tensor, item_vec: torch.Tensor,
     logits = (user_vec @ item_vec.t()) / temperature  # (B, B)
     labels = torch.arange(logits.shape[0], device=logits.device)
     return F.cross_entropy(logits, labels)
+
+
+class MultiTaskLoss(nn.Module):
+    """多任务加权损失。
+
+    对齐原 flatwhite 多任务训练的 loss 求和语义，另支持
+    Kendall et al. 的 uncertainty weighting（use_uncertainty=True，
+    每个任务学一个 log 方差，自动平衡任务权重）。
+
+    Args:
+        task_names: 任务名列表。
+        task_types: 每个任务 "binary" / "regression"（默认全 binary）。
+        task_weights: 每个任务的权重（默认全 1.0）；use_uncertainty=True
+            时忽略，改由可学习的 log_vars 决定。
+        task_pred_keys: 任务名 -> outputs dict 中的 key（默认 f"{task}_logit"）。
+        prob_tasks: 损失直接作用在概率上的任务（如 ESMM 的 ctcvr，
+            其输出是两个 sigmoid 的乘积而非 logit，用 BCE 而非 with_logits）。
+        use_uncertainty: 是否启用 uncertainty weighting。
+
+    forward(outputs, labels) -> (total_loss, {task: loss})，
+    其中 labels 为 {task_name: (B,) tensor}。
+    """
+
+    def __init__(self, task_names, task_types=None, task_weights=None,
+                 task_pred_keys=None, prob_tasks=(), use_uncertainty=False):
+        super().__init__()
+        self.task_names = list(task_names)
+        n = len(self.task_names)
+        self.task_types = list(task_types) if task_types \
+            else ["binary"] * n
+        if len(self.task_types) != n:
+            raise ValueError("task_types 长度必须与 task_names 一致")
+        self.task_weights = [float(w) for w in task_weights] \
+            if task_weights else [1.0] * n
+        if len(self.task_weights) != n:
+            raise ValueError("task_weights 长度必须与 task_names 一致")
+        self.task_pred_keys = dict(task_pred_keys) if task_pred_keys \
+            else {t: f"{t}_logit" for t in self.task_names}
+        self.prob_tasks = set(prob_tasks)
+        self.use_uncertainty = use_uncertainty
+        if use_uncertainty:
+            # 每个任务一个可学习的 log 方差
+            self.log_vars = nn.Parameter(torch.zeros(n))
+
+    def _task_loss(self, task: str, pred: torch.Tensor,
+                   label: torch.Tensor) -> torch.Tensor:
+        ttype = self.task_types[self.task_names.index(task)]
+        label = label.view(-1).float()
+        if ttype == "binary":
+            if task in self.prob_tasks:
+                p = pred.view(-1).clamp(1e-7, 1 - 1e-7)
+                return F.binary_cross_entropy(p, label)
+            return F.binary_cross_entropy_with_logits(pred.view(-1), label)
+        return F.mse_loss(pred.view(-1), label)
+
+    def forward(self, outputs: dict, labels: dict):
+        per_task = {}
+        for task in self.task_names:
+            key = self.task_pred_keys.get(task, f"{task}_logit")
+            if key not in outputs:
+                raise KeyError(f"outputs 缺少任务 {task!r} 的 key {key!r}")
+            if task not in labels:
+                raise KeyError(f"labels 缺少任务 {task!r}")
+            per_task[task] = self._task_loss(task, outputs[key],
+                                             labels[task])
+        if self.use_uncertainty:
+            total = 0.0
+            for i, task in enumerate(self.task_names):
+                # L = sum(exp(-s_i) * L_i + s_i)，s_i 为 log 方差
+                total = total + (torch.exp(-self.log_vars[i])
+                                 * per_task[task] + self.log_vars[i])
+        else:
+            total = sum(w * per_task[t] for w, t in
+                        zip(self.task_weights, self.task_names))
+        return total, per_task

@@ -1,0 +1,19 @@
+# FM 召回模型配置
+# 用法：schema = schema_from_yaml("configs/example_schema.yaml")
+#       model = MODELS.get("fm_recall")(schema, yaml.safe_load(open("configs/recall_fm.yaml"))["model"])
+
+model:
+  name: fm_recall
+  embedding_dim: 16
+  temperature: 0.05
+  loss_type: softmax  # 或 logistic
+
+  user_features: [user_id, cate_id]
+  item_feature: item_id
+
+train:
+  loss: inbatch_softmax
+  optimizer: adam
+  lr: 0.001
+  batch_size: 1024
+  epochs: 3
