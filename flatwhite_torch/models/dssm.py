@@ -21,7 +21,8 @@ import torch
 import torch.nn as nn
 
 from ..features.schema import FeatureSchema, FeatureSpec, FeatureType
-from .layers import DNN, PredictionLayer, SparseEmbedding, l2_normalize
+from .layers import DNN, PredictionLayer, l2_normalize
+from ..embedding import build_embedding_table
 
 
 class DSSM(nn.Module):
@@ -44,20 +45,20 @@ class DSSM(nn.Module):
         self.user_seq_emb = nn.ModuleDict()
         for spec in self.user_specs:
             if spec.feature_type == FeatureType.SPARSE:
-                self.user_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, embedding_dim)
+                self.user_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, embedding_dim, self.cfg, name="dssm")
             elif spec.feature_type == FeatureType.SEQ:
-                self.user_seq_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, embedding_dim)
+                self.user_seq_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, embedding_dim, self.cfg, name="dssm")
         self.item_emb = nn.ModuleDict()
         self.item_seq_emb = nn.ModuleDict()
         for spec in self.item_specs:
             if spec.feature_type == FeatureType.SPARSE:
-                self.item_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, embedding_dim)
+                self.item_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, embedding_dim, self.cfg, name="dssm")
             elif spec.feature_type == FeatureType.SEQ:
-                self.item_seq_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, embedding_dim)
+                self.item_seq_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, embedding_dim, self.cfg, name="dssm")
 
         def _tower_dim(specs):
             n_emb = sum(1 for s in specs if s.feature_type in

@@ -20,7 +20,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema, FeatureSpec, FeatureType
-from ..layers import SparseEmbedding
+from ...embedding import build_embedding_table
 
 
 class RankModelBase(nn.Module):
@@ -74,11 +74,11 @@ class RankModelBase(nn.Module):
             if spec.name not in emb_names:
                 continue
             if spec.feature_type in (FeatureType.SPARSE, FeatureType.IDENTITY):
-                self.sparse_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, self.embedding_dim)
+                self.sparse_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, self.embedding_dim, self.cfg, name="rank")
             elif spec.feature_type == FeatureType.SEQ:
-                self.seq_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, self.embedding_dim)
+                self.seq_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, self.embedding_dim, self.cfg, name="rank")
 
     # ------------------------------------------------------------------
     def _ids_for(self, spec: FeatureSpec,

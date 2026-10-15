@@ -10,7 +10,8 @@
 
 TODO（大规模稀疏）：
     原 tl/deepcxr/layers/dy_embedding.py 是动态/大规模 embedding 方案；
-    torch 侧单机先用 nn.Embedding，超大规模（亿级 id）后续引入 torchrec。
+    torch 侧通过 flatwhite_torch.embedding.factory 按配置选择后端：
+    小表默认 nn.Embedding，大表（默认 >=1e6 桶）可切 torchrec TBE。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .activation import get_activation
+from ...embedding.base import BaseEmbeddingTable
 
 # 需要显式维度的激活（可学习参数按特征维）
 _DIM_ACTIVATIONS = {"dice", "pswish"}
@@ -67,8 +69,11 @@ class DNN(nn.Module):
         return self.net(x)
 
 
-class SparseEmbedding(nn.Module):
+class SparseEmbedding(BaseEmbeddingTable):
     """稀疏特征 embedding：id -> 向量，变长多值做 masked mean pooling。
+
+    torch 后端的默认实现（见 flatwhite_torch.embedding.factory，
+    大表可按配置切换为 torchrec TBE 后端）。
 
     Args:
         num_buckets: 哈希桶大小（对应 FeatureSpec.hash_bucket）
@@ -76,9 +81,11 @@ class SparseEmbedding(nn.Module):
         padding_idx: 0 视为 padding，不参与 pooling
     """
 
+    backend = "torch"
+
     def __init__(self, num_buckets: int, embedding_dim: int,
                  padding_idx: int = 0):
-        super().__init__()
+        super().__init__(num_buckets, embedding_dim, padding_idx)
         self.emb = nn.Embedding(num_buckets, embedding_dim,
                                 padding_idx=padding_idx)
         nn.init.trunc_normal_(self.emb.weight, std=0.01)

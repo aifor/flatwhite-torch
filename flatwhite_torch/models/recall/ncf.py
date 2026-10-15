@@ -24,8 +24,9 @@ import torch
 import torch.nn as nn
 
 from ...registry import MODELS
-from ..layers import DNN, PredictionLayer, SparseEmbedding
+from ..layers import DNN, PredictionLayer
 from .base import RecallModelBase
+from ...embedding import build_embedding_table
 
 
 @MODELS.register("ncf")
@@ -46,16 +47,16 @@ class NCF(RecallModelBase):
         total_gmf_dim = user_gmf_dim * n_user
         item_gmf_dim = total_gmf_dim
         self.user_gmf_emb = nn.ModuleDict({
-            n: SparseEmbedding(self._sparse_spec(n).hash_bucket, user_gmf_dim)
+            n: build_embedding_table(self._sparse_spec(n).hash_bucket, user_gmf_dim, config, name="ncf:" + n)
             for n in self.user_feature_names})
         item_spec = self._sparse_spec(self.item_feature_name)
-        self.item_gmf_emb = SparseEmbedding(item_spec.hash_bucket,
-                                            item_gmf_dim)
+        self.item_gmf_emb = build_embedding_table(item_spec.hash_bucket,
+                                            item_gmf_dim, config, name="ncf")
         self.user_mlp_emb = nn.ModuleDict({
-            n: SparseEmbedding(self._sparse_spec(n).hash_bucket, user_mlp_dim)
+            n: build_embedding_table(self._sparse_spec(n).hash_bucket, user_mlp_dim, config, name="ncf:" + n)
             for n in self.user_feature_names})
-        self.item_mlp_emb = SparseEmbedding(item_spec.hash_bucket,
-                                            item_mlp_dim)
+        self.item_mlp_emb = build_embedding_table(item_spec.hash_bucket,
+                                            item_mlp_dim, config, name="ncf")
 
         mlp_in_dim = user_mlp_dim * n_user + item_mlp_dim
         self.mlp = DNN(list(config.get("dnn_hidden_units", [64, 32])),

@@ -39,9 +39,9 @@ from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from ...features.schema import FeatureSchema, FeatureType
 from ...losses.losses import dien_aux_loss
 from ...registry import MODELS
-from ..layers import (DNN, AUGRU, ActivationUnit, AuxiliaryNet, PredictionLayer,
-                      SparseEmbedding, attention_pooling)
+from ..layers import (DNN, AUGRU, ActivationUnit, AuxiliaryNet, PredictionLayer, attention_pooling)
 from .base import RankModelBase
+from ...embedding import build_embedding_table
 
 
 @MODELS.register("dien")
@@ -118,8 +118,8 @@ class DIEN(RankModelBase):
                     raise ValueError(
                         f"use_aux_loss=True 需要 SEQ 类型的负采样特征 "
                         f"{neg_name!r}（在 schema 中声明）")
-                self.seq_emb[neg_name] = SparseEmbedding(
-                    neg_spec.hash_bucket, self.embedding_dim)
+                self.seq_emb[neg_name] = build_embedding_table(
+                    neg_spec.hash_bucket, self.embedding_dim, config, name="dien")
                 self.neg_seq_names.append(neg_name)
             self.aux_net = AuxiliaryNet(self.gru_hidden, self.embedding_dim)
 

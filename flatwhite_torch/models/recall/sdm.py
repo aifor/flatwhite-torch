@@ -37,11 +37,9 @@ import torch.nn as nn
 
 from ...features.schema import FeatureSchema
 from ...registry import MODELS
-from ..layers import (DynamicMultiRNN, PredictionLayer,
-                      QueryAttentionPooling, SelfMultiHeadAttention,
-                      SparseEmbedding, UserAttention, get_activation,
-                      l2_normalize)
+from ..layers import (DynamicMultiRNN, PredictionLayer, QueryAttentionPooling, SelfMultiHeadAttention, UserAttention, get_activation, l2_normalize)
 from .base import RecallModelBase
+from ...embedding import build_embedding_table
 
 
 @MODELS.register("sdm")
@@ -95,7 +93,7 @@ class SDM(RecallModelBase):
 
         # item 塔：独立 embedding，维度 = units
         item_spec = self._sparse_spec(self.item_feature_name)
-        self.sdm_item_emb = SparseEmbedding(item_spec.hash_bucket, u)
+        self.sdm_item_emb = build_embedding_table(item_spec.hash_bucket, u, self.cfg, name="sdm")
         self.pred = PredictionLayer(task="binary", use_bias=False)
 
     def _profile_vec(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:

@@ -22,7 +22,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema, FeatureSpec, FeatureType
-from ..layers import SparseEmbedding
+from ...embedding import build_embedding_table
 
 
 class RecallModelBase(nn.Module):
@@ -47,13 +47,13 @@ class RecallModelBase(nn.Module):
         self.user_emb = nn.ModuleDict()
         for n in self.user_feature_names:
             spec = self._sparse_spec(n)
-            self.user_emb[n] = SparseEmbedding(spec.hash_bucket, d)
+            self.user_emb[n] = build_embedding_table(spec.hash_bucket, d, self.cfg, name="recall")
         self.seq_emb = nn.ModuleDict()
         for n in self.seq_feature_names:
             spec = self._seq_spec(n)
-            self.seq_emb[n] = SparseEmbedding(spec.hash_bucket, d)
+            self.seq_emb[n] = build_embedding_table(spec.hash_bucket, d, self.cfg, name="recall")
         item_spec = self._sparse_spec(self.item_feature_name)
-        self.item_emb = SparseEmbedding(item_spec.hash_bucket, d)
+        self.item_emb = build_embedding_table(item_spec.hash_bucket, d, self.cfg, name="recall")
 
     # ---- schema 校验 ----
     def _sparse_spec(self, name: str) -> FeatureSpec:

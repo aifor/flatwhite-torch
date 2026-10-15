@@ -30,6 +30,7 @@ import torch.nn as nn
 
 from ..features.schema import FeatureSchema, FeatureSpec, FeatureType
 from .layers import DNN, PredictionLayer, SparseEmbedding
+from ..embedding import build_embedding_table
 
 
 class WideAndDeep(nn.Module):
@@ -75,11 +76,11 @@ class WideAndDeep(nn.Module):
         self.dnn_seq_emb = nn.ModuleDict()
         for spec in self.dnn_specs:
             if spec.feature_type in (FeatureType.SPARSE, FeatureType.IDENTITY):
-                self.dnn_sparse_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, embedding_dim)
+                self.dnn_sparse_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, embedding_dim, config, name="wdl")
             elif spec.feature_type == FeatureType.SEQ:
-                self.dnn_seq_emb[spec.name] = SparseEmbedding(
-                    spec.hash_bucket, embedding_dim)
+                self.dnn_seq_emb[spec.name] = build_embedding_table(
+                    spec.hash_bucket, embedding_dim, config, name="wdl")
         n_dnn_dense = sum(1 for s in self.dnn_specs
                           if s.feature_type == FeatureType.DENSE)
         n_dnn_emb = sum(1 for s in self.dnn_specs
@@ -104,11 +105,11 @@ class WideAndDeep(nn.Module):
             for spec in self.bias_specs:
                 if spec.feature_type in (FeatureType.SPARSE,
                                          FeatureType.IDENTITY):
-                    self.bias_sparse_emb[spec.name] = SparseEmbedding(
-                        spec.hash_bucket, embedding_dim)
+                    self.bias_sparse_emb[spec.name] = build_embedding_table(
+                        spec.hash_bucket, embedding_dim, config, name="wdl")
                 elif spec.feature_type == FeatureType.SEQ:
-                    self.bias_seq_emb[spec.name] = SparseEmbedding(
-                        spec.hash_bucket, embedding_dim)
+                    self.bias_seq_emb[spec.name] = build_embedding_table(
+                        spec.hash_bucket, embedding_dim, config, name="wdl")
             n_bias_dense = sum(1 for s in self.bias_specs
                                if s.feature_type == FeatureType.DENSE)
             n_bias_emb = sum(1 for s in self.bias_specs
