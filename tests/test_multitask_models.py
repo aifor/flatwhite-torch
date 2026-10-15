@@ -36,7 +36,7 @@ from flatwhite_torch.io.parquet_parser import ParquetParser
 from flatwhite_torch.losses import MultiTaskLoss, inbatch_softmax_loss
 from flatwhite_torch.losses.losses import binary_ce_with_logits
 import flatwhite_torch.models  # noqa: F401 触发模型注册
-from flatwhite_torch.registry import MODELS
+from flatwhite_torch.models.registry import MODELS
 
 PASSED = 0
 FAILED = 0
