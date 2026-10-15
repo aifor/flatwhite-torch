@@ -58,6 +58,10 @@ serve = [
 ]
 dev = [
     "pytest==9.1.1",
+    # tensorboard 可视化：只在 dev extra（训练本身不依赖；
+    # TensorBoardCallback 在 tensorboard 缺失时 warn 并跳过，不中断训练）。
+    # 2026-10-15 于 PyPI 确认的最新稳定版。
+    "tensorboard==2.21.0",
 ]
 
 [build-system]

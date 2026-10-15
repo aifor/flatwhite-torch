@@ -571,6 +571,33 @@ DIEN auxiliary loss（对齐原 `tl/deepcxr/models/sequence/dien.py`
 - 完整上线流程见 `docs/runbook_triton_deploy.md`（ckpt → 导出 →
   生成 repo → tritonserver 启动 → 压测要点）。
 
+### 推理 / 训练框架：predict + callback + metric + tensorboard
+
+- 推理（`flatwhite_torch/infer/`）：`Predictor.from_checkpoint(model_name,
+  ckpt, schema, config)` / `from_model(model, schema)`；`predict(batch)`
+  单 batch（自动 device，返回 CPU dict）；`batch_predict(loader)` 流式
+  generator，不全量进内存；`predict_proba` 二分类快捷方法；召回模型
+  `export_vectors(loader, out_dir)` 分块导出 user/item 向量（npy/parquet）。
+  batch 构造复用 `data/dataset.collate_batch`。
+- Callback（`flatwhite_torch/train/callbacks.py`）：`Callback` 基类
+  （on_train/begin/end、on_epoch/begin/end、on_batch_end，state 透传）；
+  内置 `LoggingCallback`、`CheckpointCallback`（best/last）、
+  `EarlyStopping`（patience+min_delta）、`LRSchedulerCallback`
+  （包 torch scheduler，step 时机 batch/epoch 可配）、
+  `TensorBoardCallback`。
+- Metric（`flatwhite_torch/train/metrics.py`）：流式 `update/compute/reset`；
+  `auc/logloss/accuracy/precision/recall/f1/mse/mae`，走 `METRICS` 注册表
+  （`build_metric(name)`，YAML 可配 `metrics: [auc, logloss]`）；
+  多任务用 `multitask_metric_sets` 按 `label:<name>` 分别统计。
+- TensorBoard：`--tensorboard-dir` 开启，每 epoch 写 loss/lr/各 metric，
+  `add_hparams` 记录模型配置；tensorboard 不可用时 warn 跳过不中断。
+  安装：`uv sync --extra dev`（tensorboard==2.21.0，只在 dev extra，
+  训练本身不依赖）。
+- 训练入口新增参数（都不传则行为与旧版一致）：`--metrics auc,logloss`
+  `--tensorboard-dir ./runs` `--early-stopping-patience 3`
+  `--checkpoint-dir ./ckpts [--checkpoint-best]`。
+- 训练+评估+看板完整流程见 `docs/runbook_train_eval.md`。
+
 验证：`python tests/test_dien_auxloss.py`（21 项：aux 前向/反向、
 aux_net 与 GRU 梯度、关闭时主干一致性、weight=0 退化、T=1 边界、
 缺 neg 特征报错）；`python tests/test_export.py`（14 项：

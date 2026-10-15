@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from typing import Dict, List, Optional
 
 import torch
 import torch.distributed as dist
@@ -39,7 +40,9 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from ..models.registry import (MODELS, build_from_config, build_loss,
                          build_model, build_optimizer)
 from ..models import DSSM, WideAndDeep  # noqa: F401（触发模型注册）
+from .callbacks import Callback, CallbackList
 from .dataloader import build_from_schema
+from .metrics import MetricSet, build_metric
 from ..data.dataset import ParquetIterableDataset, collate_batch
 from ..features.config import schema_from_yaml
 from ..io.parquet_parser import ParquetParser
@@ -78,39 +81,97 @@ def build_loader_for_rank(schema_path: str, data_root: str, batch_size: int,
                       collate_fn=partial(collate_batch, schema=schema))
 
 
+def _compute_loss(model_out, batch, loss_fn, loss_name, aux_w):
+    """按 loss 名从模型输出/batch 取值算 loss（供 train/eval 共用）。"""
+    if loss_name in RANK_LOSSES:
+        if loss_name == "bce_with_aux" and "aux_loss" in model_out:
+            # DIEN auxiliary loss：模型在 out["aux_loss"] 里给出，
+            # 这里按 aux_loss_weight 加权并入主损失
+            return loss_fn(model_out["logit"], batch["label"],
+                           aux_loss=model_out["aux_loss"],
+                           aux_loss_weight=aux_w)
+        return loss_fn(model_out["logit"], batch["label"])
+    elif loss_name == "inbatch_softmax":
+        return loss_fn(model_out["user_vec"], model_out["item_vec"])
+    else:
+        raise ValueError(f"不支持的损失: {loss_name}")
+
+
+def _update_metrics(metrics, out, batch, extra_label_names):
+    """把一个 batch 的输出喂给指标。out 含 prob/logit；多任务按 label:<name> 分开。"""
+    if not metrics:
+        return
+    with torch.no_grad():
+        if extra_label_names:
+            for name in extra_label_names:
+                ms = metrics.get(name)
+                if ms is None:
+                    continue
+                key = f"label:{name}"
+                score = out.get(name, out.get("prob", out.get("logit")))
+                ms.update(batch[key], score)
+        else:
+            score = out.get("prob", out.get("logit"))
+            for m in (metrics.values() if isinstance(metrics, dict)
+                      else [metrics]):
+                if isinstance(m, MetricSet):
+                    m.update(batch["label"], score)
+                else:
+                    m.update(batch["label"], score)
+
+
 def train_one_epoch(model: nn.Module, loader: DataLoader,
                     optimizer: torch.optim.Optimizer,
                     device: torch.device, loss_name: str,
-                    loss_params: dict) -> float:
-    """训练一个 epoch。loss_name 走 LOSSES 注册表，不再按模型名硬编码。"""
+                    loss_params: dict, epoch: int = 0,
+                    callbacks=None,
+                    metrics=None,
+                    extra_label_names=None) -> float:
+    """训练一个 epoch。loss_name 走 LOSSES 注册表，不再按模型名硬编码。
+
+    callbacks: Callback 列表（可选；不传则行为与旧版一致）。
+    metrics: {name: Metric} 或 {label_name: MetricSet}（可选）。
+    返回本 epoch 平均 loss；EarlyStopping 触发时 state 会带 stop 标记，
+    由调用方（main）检查并中断。
+    """
+    cbs = CallbackList(callbacks)
     model.train()
     # aux_loss_weight 单独取出，避免和 loss_params 里同名参数双绑定
     loss_params = dict(loss_params)
     aux_w = float(loss_params.pop("aux_loss_weight", 1.0))
     loss_fn = build_loss(loss_name, **loss_params)
+    state = {"epoch": epoch, "batch_idx": 0, "loss": 0.0, "model": model,
+             "optimizer": optimizer, "metrics": {}, "logs": {},
+             "stop_training": False}
+    cbs.on_epoch_begin(state)
     total_loss, n_batches = 0.0, 0
-    for batch in loader:
+    for batch_idx, batch in enumerate(loader):
         batch = {k: v.to(device) for k, v in batch.items()}
         out = model(batch)
-        if loss_name in RANK_LOSSES:
-            if loss_name == "bce_with_aux" and "aux_loss" in out:
-                # DIEN auxiliary loss：模型在 out["aux_loss"] 里给出，
-                # 这里按 aux_loss_weight 加权并入主损失
-                loss = loss_fn(out["logit"], batch["label"],
-                               aux_loss=out["aux_loss"],
-                               aux_loss_weight=aux_w)
-            else:
-                loss = loss_fn(out["logit"], batch["label"])
-        elif loss_name == "inbatch_softmax":
-            loss = loss_fn(out["user_vec"], out["item_vec"])
-        else:
-            raise ValueError(f"train_one_epoch 不支持的损失: {loss_name}")
+        loss = _compute_loss(out, batch, loss_fn, loss_name, aux_w)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
         total_loss += loss.item()
         n_batches += 1
-    return total_loss / max(n_batches, 1)
+        state["batch_idx"] = batch_idx
+        state["loss"] = loss.item()
+        _update_metrics(metrics, out, batch, extra_label_names)
+        cbs.on_batch_end(state)
+    avg_loss = total_loss / max(n_batches, 1)
+    state["loss"] = avg_loss
+    if metrics:
+        flat: Dict[str, float] = {}
+        items = metrics.items() if isinstance(metrics, dict) else [("metric", metrics)]
+        for k, m in items:
+            if isinstance(m, MetricSet):
+                for sk, sv in m.compute().items():
+                    flat[f"{k}/{sk}"] = sv
+            else:
+                flat[k] = m.compute()
+        state["metrics"] = flat
+    cbs.on_epoch_end(state)
+    return avg_loss, state
 
 
 def main():
@@ -131,6 +192,17 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--distributed", action="store_true")
     ap.add_argument("--save-dir", default="./checkpoints")
+    # --- callback / metric / tensorboard（可选；不传则行为与旧版一致）---
+    ap.add_argument("--metrics", default="",
+                    help="逗号分隔的指标名，如 auc,logloss（走 METRICS 注册表）")
+    ap.add_argument("--tensorboard-dir", default="",
+                    help="tensorboard log 目录；留空则不写 tb 日志")
+    ap.add_argument("--early-stopping-patience", type=int, default=0,
+                    help=">0 时启用 EarlyStopping（monitor=train loss）")
+    ap.add_argument("--checkpoint-dir", default="",
+                    help="Callback 式 ckpt 目录；留空则用旧的每 epoch 存 save-dir 逻辑")
+    ap.add_argument("--checkpoint-best", action="store_true",
+                    help="配合 --checkpoint-dir：按最优 loss 存 best.pt")
     args = ap.parse_args()
 
     rank, world_size = 0, 1
@@ -180,15 +252,51 @@ def main():
         save_name = train_cfg.get("model", {}).get("name", args.model)
     else:
         save_name = args.model
+
+    # --- 组装 callbacks / metrics（不配则为空，训练流程与旧版一致）---
+    from .callbacks import (CheckpointCallback, EarlyStopping, LoggingCallback,
+                           TensorBoardCallback)
+    callbacks: list = []
+    metrics = None
+    if args.metrics:
+        metrics = {m.strip(): build_metric(m.strip())
+                   for m in args.metrics.split(",") if m.strip()}
+    hparams = {"model": save_name, "loss": loss_name, "lr": args.lr,
+               "batch_size": args.batch_size}
+    if args.tensorboard_dir:
+        callbacks.append(TensorBoardCallback(args.tensorboard_dir,
+                                            hparams=hparams))
+    if args.early_stopping_patience > 0:
+        callbacks.append(EarlyStopping(
+            patience=args.early_stopping_patience))
+    use_cb_ckpt = bool(args.checkpoint_dir)
+    callbacks.append(LoggingCallback())  # 每 epoch 打印（与旧版一致）
+    if use_cb_ckpt:
+        callbacks.append(CheckpointCallback(
+            args.checkpoint_dir, save_best=args.checkpoint_best))
+    # else 分支：默认行为（与旧版一致），每 epoch 存 ckpt 到 save-dir，
+    # 由下面的 `if rank == 0 and not use_cb_ckpt` 处理。
+
+    cbs = CallbackList(callbacks)
+    train_state = {"epoch": -1, "model": model, "optimizer": optimizer,
+                   "metrics": {}, "logs": {}, "stop_training": False,
+                   "loss": 0.0, "batch_idx": 0}
+    cbs.on_train_begin(train_state)
     for epoch in range(args.epochs):
-        avg_loss = train_one_epoch(model, loader, optimizer, device,
-                                   loss_name, loss_params)
-        if rank == 0:
-            print(f"epoch={epoch} avg_loss={avg_loss:.4f}", flush=True)
+        avg_loss, state = train_one_epoch(
+            model, loader, optimizer, device, loss_name, loss_params,
+            epoch=epoch, callbacks=callbacks, metrics=metrics)
+        if rank == 0 and not use_cb_ckpt:
+            # 旧版默认行为：打印 + 每 epoch 存 ckpt（CheckpointCallback 接管时跳过）
             os.makedirs(args.save_dir, exist_ok=True)
             raw = model.module if args.distributed else model
             torch.save(raw.state_dict(),
                        os.path.join(args.save_dir, f"{save_name}_e{epoch}.pt"))
+        if state.get("stop_training"):
+            if rank == 0:
+                print(f"early stopping at epoch={epoch}", flush=True)
+            break
+    cbs.on_train_end(train_state)
 
     if args.distributed:
         dist.destroy_process_group()
