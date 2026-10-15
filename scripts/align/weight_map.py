@@ -111,14 +111,111 @@ def _set_miss_dnn(miss_dnn_layer, torch_model, rng):
     _set_torch(params, "miss_w_dnn", w2.reshape(-1).copy())
 
 
-def _set_pred_bias(tf_model, torch_model, rng):
-    """PredictionLayer global_bias -> torch pred.bias（设非零随机值，验证链路真实连通）。"""
+def _set_pred_bias(tf_model, torch_model, rng, zero_tf=False):
+    """PredictionLayer global_bias -> torch pred.bias（设非零随机值，验证链路真实连通）。
+
+    zero_tf=True：（历史）torch 侧 pred 用 use_bias=False 时使用，此时 TF 侧
+    global_bias 置 0 以对齐；现 5 个模型已统一为 use_bias=True（与 deepfm/
+    dcn/xdeepfm 一致），默认走双侧非零 bias 路径。
+    """
     params = dict(torch_model.named_parameters())
     layer = _tf_layers_by_type(tf_model, "PredictionLayer")[0]
+    if zero_tf:
+        assert "pred.bias" not in params, "torch 侧不应有 pred.bias"
+        layer.set_weights([np.zeros((1,), np.float32)])
+        return
     gb = _randn(rng, (1,))
     layer.set_weights([gb])
     if "pred.bias" in params:
         _set_torch(params, "pred.bias", gb)
+
+
+def _set_interacting_layers(tf_model, torch_model, rng, n_layers):
+    """AutoInt InteractingLayer：TF [W_Query, W_key, W_Value, W_Res] 直拷
+    torch (emb, out) 参数（torch 侧用 x @ W，无需转置）。
+
+    注意：torch 侧 InteractingLayer 参数是 lazy 构建的，调用前需先 dry-run 一次 forward。
+    """
+    tf_layers = _tf_layers_by_type(tf_model, "InteractingLayer")
+    assert len(tf_layers) == n_layers, \
+        f"期望 {n_layers} 个 InteractingLayer，实际 {len(tf_layers)}"
+    params = dict(torch_model.named_parameters())
+    for i, layer in enumerate(tf_layers):
+        ws = []
+        for name in (f"interact.{i}.W_query", f"interact.{i}.W_key",
+                     f"interact.{i}.W_value", f"interact.{i}.W_res"):
+            assert name in params, f"torch 参数缺失（是否忘了 dry-run）: {name}"
+            w = _randn(rng, tuple(params[name].shape))
+            ws.append(w)
+            _set_torch(params, name, w)
+        layer.set_weights(ws)
+
+
+def _set_senet(tf_model, torch_model, rng):
+    """FiBiNET SENETLayer：TF [W_1 (F,R), W_2 (R,F)] 无 bias；
+    torch fc1/fc2 同样 bias=False（与原实现对齐），直拷权重。"""
+    layer = _tf_layers_by_type(tf_model, "SENETLayer")[0]
+    params = dict(torch_model.named_parameters())
+    W1 = _randn(rng, (2, 1))  # (field, reduction)，对齐配置 field=2, reduction=1
+    W2 = _randn(rng, (1, 2))  # (reduction, field)
+    layer.set_weights([W1, W2])
+    _set_torch(params, "senet.fc1.weight", W1.T.copy())
+    _set_torch(params, "senet.fc2.weight", W2.T.copy())
+
+
+def _set_bilinear(tf_layer, torch_bi, params, prefix, rng):
+    """FiBiNET BilinearInteraction('interaction')：每 pair 一个 (D,D) 权重，
+    TF W_list 与 torch W_list 均为 combinations 顺序，直拷。"""
+    n = len(torch_bi.W_list)
+    tf_shapes = [tuple(w.shape) for w in tf_layer.get_weights()]
+    assert len(tf_shapes) == n, f"{prefix}: TF {len(tf_shapes)} vs torch {n}"
+    arrs = [_randn(rng, s) for s in tf_shapes]
+    tf_layer.set_weights(arrs)
+    for k, a in enumerate(arrs):
+        _set_torch(params, f"{prefix}.W_list.{k}", a)
+
+
+def _set_outer_product_mat(tf_model, torch_model, rng):
+    """PNN OutterProductLayer('mat')：TF kernel (D, P, D)，
+    torch kernel (P, D, D)。由前向展开：
+        TF:   kp[b,p] = Σ_d1 Σ_d2 q[b,p,d1]·p[b,p,d2]·kernel[d1,p,d2]
+        torch:          Σ_d1 Σ_d2 p[b,d2]·K_k[d2,d1]·q[b,d1]
+    故 torch[k,d2,d1] = TF[d1,k,d2]，即转置 (1,2,0)（形状 (D,P,D)→(P,D,D)，
+    且 out[k,a,b] = in[b,k,a]）。"""
+    layer = _tf_layers_by_type(tf_model, "OutterProductLayer")[0]
+    tf_k = _randn(rng, (common.EMB_DIM, 1, common.EMB_DIM))
+    layer.set_weights([tf_k])
+    _set_torch(dict(torch_model.named_parameters()), "outer.kernel",
+               np.transpose(tf_k, (1, 2, 0)).copy())
+
+
+def _set_afm_layer(tf_model, torch_model, rng):
+    """AFM AFMLayer：TF [attention_W (D,A), attention_b (A,),
+    projection_h (A,1), projection_p (D,1)]。
+    torch attention_W 是 nn.Linear（带 bias，对应 TF attention_b），
+    projection_h/p 均为 bias=False 的 Linear，权重转置。
+
+    注意：torch 侧 AFMLayer 参数是 lazy 构建的，调用前需先 dry-run 一次 forward。
+    """
+    layer = _tf_layers_by_type(tf_model, "AFMLayer")[0]
+    params = dict(torch_model.named_parameters())
+    W = _randn(rng, tuple(params["afm.attention_W.weight"].shape)[::-1])
+    b = _randn(rng, tuple(params["afm.attention_W.bias"].shape))
+    h = _randn(rng, tuple(params["afm.projection_h.weight"].shape)[::-1])
+    p = _randn(rng, tuple(params["afm.projection_p.weight"].shape)[::-1])
+    layer.set_weights([W, b, h, p])
+    _set_torch(params, "afm.attention_W.weight", W.T.copy())
+    _set_torch(params, "afm.attention_W.bias", b)
+    _set_torch(params, "afm.projection_h.weight", h.T.copy())
+    _set_torch(params, "afm.projection_p.weight", p.T.copy())
+
+
+def _dry_run_torch(torch_model):
+    """触发 torch 侧 lazy 参数构建（InteractingLayer / AFMLayer）。"""
+    torch = __import__("torch")
+    np_batch = common.synthetic_numpy()
+    with torch.no_grad():
+        torch_model(common.to_torch_batch(np_batch, torch))
 
 
 # ------------------------------------------------------------------
@@ -244,3 +341,104 @@ def apply_wdl_linear(tf_model, miss_linear, torch_model, rng):
     V = common.VOCAB
     _set_linear_part(tf_model, miss_linear, torch_model, rng,
                      [("f1", V["f1"]), ("f2", V["f2"])])
+
+
+# ------------------------------------------------------------------
+# 第八批：autoint / fibinet / nfm / pnn / afm
+# ------------------------------------------------------------------
+def _set_final_dense(tf_model, torch_model, rng, torch_name, in_dim):
+    """最后一个 Dense(1, use_bias=False)：TF kernel (in_dim,1) -> torch (1,in_dim)。"""
+    dense = _tf_layer_by_weight_shape(tf_model, "Dense", (in_dim, 1))
+    k = _randn(rng, (in_dim, 1))
+    dense.set_weights([k])
+    _set_torch(dict(torch_model.named_parameters()), torch_name, k.T.copy())
+
+
+def apply_autoint(tf_model, miss, torch_model, rng):
+    V = common.VOCAB
+    _dry_run_torch(torch_model)  # 构建 InteractingLayer 的 lazy 参数
+    _set_embeddings(tf_model, torch_model, rng, [
+        ((V["f1"] + 1, common.EMB_DIM), "sparse_emb.f1.emb.weight"),
+        ((V["f2"] + 1, common.EMB_DIM), "sparse_emb.f2.emb.weight"),
+    ])
+    _set_linear_part(tf_model, miss["miss_linear"], torch_model, rng,
+                     [("f1", V["f1"]), ("f2", V["f2"])])
+    _set_miss_dnn(miss["miss_dnn"], torch_model, rng)
+    _set_interacting_layers(tf_model, torch_model, rng, n_layers=3)
+    dnn_layer = _tf_layers_by_type(tf_model, "DNN")[0]
+    _set_dnn_pair(dnn_layer, torch_model.dnn, rng)
+    # final：concat(att_flat(32), dnn_out(8)) -> Dense(1, use_bias=False)
+    _set_final_dense(tf_model, torch_model, rng, "final.weight",
+                     in_dim=2 * 2 * common.EMB_DIM + common.DNN_HIDDEN[-1])
+    _set_pred_bias(tf_model, torch_model, rng)
+
+
+def apply_fibinet(tf_model, miss, torch_model, rng):
+    V = common.VOCAB
+    _set_embeddings(tf_model, torch_model, rng, [
+        ((V["f1"] + 1, common.EMB_DIM), "sparse_emb.f1.emb.weight"),
+        ((V["f2"] + 1, common.EMB_DIM), "sparse_emb.f2.emb.weight"),
+    ])
+    _set_linear_part(tf_model, miss["miss_linear"], torch_model, rng,
+                     [("f1", V["f1"]), ("f2", V["f2"])])
+    _set_miss_dnn(miss["miss_dnn"], torch_model, rng)
+    _set_senet(tf_model, torch_model, rng)
+    params = dict(torch_model.named_parameters())
+    # TF BilinearInteraction 创建顺序：senet 路径在先
+    bi_layers = _tf_layers_by_type(tf_model, "BilinearInteraction")
+    assert len(bi_layers) == 2
+    _set_bilinear(bi_layers[0], torch_model.bi_senet, params, "bi_senet", rng)
+    _set_bilinear(bi_layers[1], torch_model.bi_raw, params, "bi_raw", rng)
+    dnn_layer = _tf_layers_by_type(tf_model, "DNN")[0]
+    _set_dnn_pair(dnn_layer, torch_model.dnn, rng)
+    _set_final_dense(tf_model, torch_model, rng, "dnn_out.weight",
+                     in_dim=common.DNN_HIDDEN[-1])
+    _set_pred_bias(tf_model, torch_model, rng)
+
+
+def apply_nfm(tf_model, miss, torch_model, rng):
+    V = common.VOCAB
+    _set_embeddings(tf_model, torch_model, rng, [
+        ((V["f1"] + 1, common.EMB_DIM), "sparse_emb.f1.emb.weight"),
+        ((V["f2"] + 1, common.EMB_DIM), "sparse_emb.f2.emb.weight"),
+    ])
+    _set_linear_part(tf_model, miss["miss_linear"], torch_model, rng,
+                     [("f1", V["f1"]), ("f2", V["f2"])])
+    _set_miss_dnn(miss["miss_dnn"], torch_model, rng)
+    # BiInteractionPooling 无权重
+    dnn_layer = _tf_layers_by_type(tf_model, "DNN")[0]
+    _set_dnn_pair(dnn_layer, torch_model.dnn, rng)
+    _set_final_dense(tf_model, torch_model, rng, "dnn_out.weight",
+                     in_dim=common.DNN_HIDDEN[-1])
+    _set_pred_bias(tf_model, torch_model, rng)
+
+
+def apply_pnn(tf_model, miss, torch_model, rng):
+    """PNN 无 linear 部分：只设 dnn 路径 MissValue。"""
+    V = common.VOCAB
+    _set_embeddings(tf_model, torch_model, rng, [
+        ((V["f1"] + 1, common.EMB_DIM), "sparse_emb.f1.emb.weight"),
+        ((V["f2"] + 1, common.EMB_DIM), "sparse_emb.f2.emb.weight"),
+    ])
+    _set_miss_dnn(miss["miss_dnn"], torch_model, rng)
+    # InnerProductLayer 无权重；OutterProductLayer('mat') 需转置
+    _set_outer_product_mat(tf_model, torch_model, rng)
+    dnn_layer = _tf_layers_by_type(tf_model, "DNN")[0]
+    _set_dnn_pair(dnn_layer, torch_model.dnn, rng)
+    _set_final_dense(tf_model, torch_model, rng, "dnn_out.weight",
+                     in_dim=common.DNN_HIDDEN[-1])
+    _set_pred_bias(tf_model, torch_model, rng)
+
+
+def apply_afm(tf_model, miss, torch_model, rng):
+    V = common.VOCAB
+    _dry_run_torch(torch_model)  # 构建 AFMLayer 的 lazy 参数
+    _set_embeddings(tf_model, torch_model, rng, [
+        ((V["f1"] + 1, common.EMB_DIM), "sparse_emb.f1.emb.weight"),
+        ((V["f2"] + 1, common.EMB_DIM), "sparse_emb.f2.emb.weight"),
+    ])
+    _set_linear_part(tf_model, miss["miss_linear"], torch_model, rng,
+                     [("f1", V["f1"]), ("f2", V["f2"])])
+    # AFM 无 dnn 路径（torch 侧 miss_w_dnn 存在但 forward 未使用）
+    _set_afm_layer(tf_model, torch_model, rng)
+    _set_pred_bias(tf_model, torch_model, rng)

@@ -248,8 +248,10 @@ class SENETLayer(nn.Module):
             raise ValueError("SENETLayer 需要至少 2 个 field")
         self.field_size = field_size
         reduction_size = max(1, field_size // reduction_ratio)
-        self.fc1 = nn.Linear(field_size, reduction_size)
-        self.fc2 = nn.Linear(reduction_size, field_size)
+        # 原 TF SENETLayer 只有 W_1/W_2 两个权重矩阵、无 bias，
+        # 此处 bias=False 与原实现对齐。
+        self.fc1 = nn.Linear(field_size, reduction_size, bias=False)
+        self.fc2 = nn.Linear(reduction_size, field_size, bias=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (B, F, D)
