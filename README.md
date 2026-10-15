@@ -25,17 +25,20 @@ flatwhite-torch/
 │   │   ├── base.py            # BaseEmbeddingTable 抽象接口
 │   │   ├── factory.py         # build_embedding_table：torch/torchrec/auto 选择
 │   │   └── torchrec_backend.py# TorchRecEmbeddingBag（TBE，需 GPU + fbgemm-gpu）
-│   ├── models/        # 模型（nn.Module，统一走 registry.MODELS 注册）
+│   ├── models/        # 模型（nn.Module，统一走 models.registry.MODELS 注册）
+│   │   ├── base.py    # ModelBase：取数/组装/linear 公共逻辑（Rank/Recall 基类继承它）
+│   │   ├── registry.py# 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
+│   │   ├── wdl.py     # 兼容 shim（实际实现见 rank/wdl.py）
+│   │   ├── dssm.py    # 兼容 shim（实际实现见 recall/dssm.py）
 │   │   ├── layers/    # 通用组件（由原 layers.py 单文件升级为包，旧 import 不变）
 │   │   │   ├── activation.py   # Dice/PSwish/HSwish/Mish/Gelu2（移植 tl 语义）
 │   │   │   ├── core.py         # DNN / SparseEmbedding / PredictionLayer
 │   │   │   ├── interaction.py  # FM / CrossNet(vector+matrix) / CIN
 │   │   │   ├── normalization.py# LayerNorm
 │   │   │   └── sequence.py     # DIN attention 池化 / AUGRU / TransformerBlock / FGCNNLayer / CapsuleLayer / LabelAwareAttention / SDM 序列组件
-│   │   ├── wdl.py     # Wide & Deep（region gate + bias tower，移植原 wdl_v2.py）
-│   │   ├── dssm.py    # 双塔召回（移植原 deepmatch dssm.py）
 │   │   ├── rank/      # 排序模型（tl/deepcxr）
 │   │   │   ├── base.py    # RankModelBase：linear/embedding栈/DNN输入组装/序列helper
+│   │   │   ├── wdl.py     # Wide & Deep（region gate + bias tower，移植原 wdl_v2.py）
 │   │   │   ├── deepfm.py  # DeepFM（linear + FM + DNN）
 │   │   │   ├── dcn.py     # DCN（CrossNet + DNN，可退化单分支）
 │   │   │   ├── xdeepfm.py # xDeepFM（CIN + DNN + linear）
@@ -52,6 +55,7 @@ flatwhite-torch/
 │   │   │   └── fgcnn.py   # FGCNN（CNN 特征生成 + DNN + linear）
 │   │   ├── recall/    # 召回模型（tl/deepmatch）
 │   │   │   ├── base.py       # RecallModelBase：双塔 embedding/序列工具
+│   │   │   ├── dssm.py       # DSSM 双塔（移植原 deepmatch dssm.py）
 │   │   │   ├── youtubednn.py # YouTubeDNN（用户塔 + item id 塔）
 │   │   │   ├── mind.py       # MIND（动态路由多兴趣 + LabelAwareAttention）
 │   │   │   ├── comirec.py    # ComiRec（SA/DR 两种兴趣抽取器）
@@ -61,7 +65,7 @@ flatwhite-torch/
 │   │   └── multitask/ # 多任务（sharedbottom/mmoe/ple/esmm）
 │   │       ├── base.py       # MultiTaskModelBase：多标签映射
 │   │       ├── sharedbottom.py / mmoe.py / ple.py / esmm.py
-│   │   ├── registry.py    # 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
+│   ├── registry.py    # 兼容 shim（实际实现见 models/registry.py）
 │   ├── export/        # 模型导出
 │   │   ├── __init__.py
 │   │   └── export.py      # DictBatchWrapper + export_torchscript / export_onnx
@@ -103,9 +107,21 @@ flatwhite-torch/
     └── test_cipher_parquet.py  # 密文列解析验证（19 项，密钥临时生成）
 ```
 
+### 新旧路径对照表（架构重构后）
+
+| 旧路径 | 新路径 | 说明 |
+|--------|--------|------|
+| `flatwhite_torch/registry.py` | `flatwhite_torch/models/registry.py` | 旧路径保留兼容 shim |
+| `flatwhite_torch/models/wdl.py`（WideAndDeep 实现） | `flatwhite_torch/models/rank/wdl.py` | 旧路径保留兼容 shim；现继承 RankModelBase |
+| `flatwhite_torch/models/dssm.py`（DSSM 实现） | `flatwhite_torch/models/recall/dssm.py` | 旧路径保留兼容 shim；现继承 ModelBase |
+| —— | `flatwhite_torch/models/base.py` | 新建：ModelBase 统一基类 |
+
+`from flatwhite_torch.models import WideAndDeep/DSSM`、
+`from flatwhite_torch.registry import MODELS` 等旧导入全部继续可用。
+
 ## registry + YAML 驱动（新增）
 
-搬新模型 = 三步：`models/<x>.py` 实现（构造签名 `(schema, config)`）
+搬新模型 = 三步：`models/rank/<x>.py`（或 recall/multitask）实现（构造签名 `(schema, config)`）
 → `@MODELS.register("<name>")` 注册 → 写个 YAML（如 `configs/example_model.yaml`）。
 训练入口 `train/train.py` 只认注册名，不再按模型名硬编码：
 
