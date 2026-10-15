@@ -21,6 +21,10 @@ flatwhite-torch/
 │   ├── data/          # torch 数据层
 │   │   ├── dataset.py     # IterableDataset（多 worker 按 row group 分片）+ collate_batch
 │   │   └── transforms.py  # pad_or_trunc / 稀疏 id 哈希（对齐原 base_dataparser 语义）
+│   ├── embedding/     # 稀疏 embedding 后端（统一接口 + factory）
+│   │   ├── base.py            # BaseEmbeddingTable 抽象接口
+│   │   ├── factory.py         # build_embedding_table：torch/torchrec/auto 选择
+│   │   └── torchrec_backend.py# TorchRecEmbeddingBag（TBE，需 GPU + fbgemm-gpu）
 │   ├── models/        # 模型（nn.Module，统一走 registry.MODELS 注册）
 │   │   ├── layers/    # 通用组件（由原 layers.py 单文件升级为包，旧 import 不变）
 │   │   │   ├── activation.py   # Dice/PSwish/HSwish/Mish/Gelu2（移植 tl 语义）
@@ -344,13 +348,48 @@ in-batch softmax 反向、ncf 前向反向+独立导出、extra_labels
 
 ## 已知限制 / 风险
 
-1. 大规模稀疏 embedding（千万级 id）单机内存放不下时，需要上 torchrec / FBGEMM，
-   当前 `SparseEmbedding` 是单机版。
+1. 大规模稀疏 embedding：已接入 `flatwhite_torch/embedding/` 统一后端
+   （见下节"embedding 后端选择"）；亿级表需 GPU + torchrec + fbgemm-gpu。
 2. 密文特征链路（原 `avro_cypher_dataparser`）未迁移：parquet 没有行级加密语义，
    需要单独设计列加密或入库前解密方案。
 3. 原 TF 图模式中的 `tf.cond` 等动态逻辑，移植到 torch 时需逐个检查语义。
 4. 每个新移植的模型上线前必须做数值对齐和线上 metric 灰度对比（见下节
    "TF 数值对齐计划"）。
+
+### 第八批：torchrec 大规模 embedding 集成
+
+## embedding 后端选择
+
+`flatwhite_torch/embedding/` 提供统一接口 `BaseEmbeddingTable`
+（`forward(ids, lengths)`，masked mean pooling，padding_idx=0 不参与），
+所有模型经 `build_embedding_table(num_buckets, dim, config, name)` 构造，
+后端按配置选择：
+
+| `embedding_backend` | 行为 |
+|---|---|
+| `torch` | 强制 nn.Embedding（原 `SparseEmbedding` 语义） |
+| `torchrec` | 强制 torchrec `EmbeddingBagCollection`（TBE，MEAN pooling）；不可用时按 `torchrec_fallback` 降级（默认 true，警告）或报错 |
+| `auto`（默认） | `hash_bucket >= torchrec_min_buckets`（默认 1e6）且 torchrec 可用时用 torchrec，否则用 torch |
+
+相关配置项：`torchrec_min_buckets`、`torchrec_fallback`、
+`torchrec_quant`（fp32/fp16/int8）、`torchrec_device`（cpu/cuda）。
+示例见 `configs/embedding_torchrec.yaml`。
+
+默认行为与原来完全一致：小表走 nn.Embedding，旧权重、旧测试不受影响。
+注意切换后端后 `state_dict` 结构不同（TBE 为分表结构），权重不可直接迁移，
+需重新初始化或写映射脚本。
+
+### torchrec 部署要求
+
+- 环境：GPU 机器，`pip install torchrec fbgemm-gpu`（版本与 torch 对齐，
+  如 torch 2.x 配 torchrec 1.x 同 minor 版本）；
+- 量化：大表建议 `torchrec_quant: int8`（推理）或 fp16（训练），省显存；
+- 分布式：多卡时用 torchrec 的 `EmbeddingBagCollectionSharder` 做表分片，
+  配合 DDP/`torchrun`，`train/train.py` 的 DDP 说明同样适用；
+- 本机 CPU 说明：fbgemm-gpu 官方 wheel 为 CUDA 构建，CPU 环境无法运行 TBE；
+  因此 torchrec 分支代码按官方 API 编写但未在本机实测，
+  `tests/test_torchrec_embedding.py` 在 torchrec 不可用时自动 skip 并断言降级行为，
+  上 GPU 环境后请先跑该测试的 torchrec 分支验证。
 
 ### 第六批：DIEN auxiliary loss + 模型导出
 
