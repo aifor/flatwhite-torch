@@ -61,6 +61,9 @@ class WideAndDeep(nn.Module):
                              if s.feature_type == FeatureType.DENSE)
         self.linear_dense_w = (nn.Linear(n_linear_dense, 1, bias=True)
                                if n_linear_dense else None)
+        # MissValue：对齐原 TF MissValueLayer（wide 路径 dense 特征 x·w2）
+        self.miss_w_linear = (nn.Parameter(torch.ones(n_linear_dense))
+                              if n_linear_dense else None)
 
         # ---- region gate ----
         self.region_number = region_number
@@ -145,6 +148,8 @@ class WideAndDeep(nn.Module):
         if dense_specs and self.linear_dense_w is not None:
             idx = [self.schema.dense.index(s) for s in dense_specs]
             dv = batch["dense"][:, idx]
+            if self.miss_w_linear is not None:
+                dv = dv * self.miss_w_linear  # 对齐 TF MissValueLayer
             terms.append(self.linear_dense_w(dv))
         if not terms:
             b = batch["label"].shape[0]

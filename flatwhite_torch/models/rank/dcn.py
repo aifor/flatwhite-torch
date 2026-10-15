@@ -58,15 +58,18 @@ class DCN(RankModelBase):
                                             "vector"))
         self.final = nn.Linear(self.dnn_out_dim + in_dim * bool(self.cross),
                                 1, bias=False)
-        self.pred = PredictionLayer(task=self.task, use_bias=False)
+        # use_bias=True 对齐原 TF 实现 PredictionLayer(task) 的默认行为
+        # （global_bias，可学习标量，初始化为 0）
+        self.pred = PredictionLayer(task=self.task, use_bias=True)
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         dnn_in = self._dnn_input(batch)
         parts = []
-        if self.dnn is not None:
-            parts.append(self.dnn(dnn_in))
+        # concat 顺序对齐原 TF 实现：Concatenate()([cross_out, deep_out])
         if self.cross is not None:
             parts.append(self.cross(dnn_in))
+        if self.dnn is not None:
+            parts.append(self.dnn(dnn_in))
         branch_logit = self.final(torch.cat(parts, dim=1))  # (B, 1)
         logit = branch_logit + self._linear_part(batch)
         return {"logit": logit, "prob": self.pred(logit)}

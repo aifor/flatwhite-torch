@@ -41,23 +41,30 @@ class DNN(nn.Module):
         super().__init__()
         layers = []
         in_dim = input_dim
-        for units in hidden_units:
+        n = len(hidden_units)
+        for i, units in enumerate(hidden_units):
             lin = nn.Linear(in_dim, units) if in_dim else nn.LazyLinear(units)
             layers.append(lin)
             if use_bn:
                 layers.append(nn.BatchNorm1d(units) if in_dim
                               else nn.LazyBatchNorm1d())
-            act_dim = units if str(activation).lower() in _DIM_ACTIVATIONS \
+            # 对齐原 TF DNN：最后一层的激活由 output_activation 决定
+            # （output_activation=None 时与 activation 相同），而不是
+            # 在 hidden activation 之上再叠加一层。
+            is_last = (i == n - 1)
+            act_name = (output_activation or activation) if is_last else activation
+            act_dim = units if str(act_name).lower() in _DIM_ACTIVATIONS \
                 else None
-            layers.append(get_activation(activation, input_dim=act_dim))
+            layers.append(get_activation(act_name, input_dim=act_dim))
             if dropout and dropout > 0:
                 layers.append(nn.Dropout(dropout))
             in_dim = units
         self.net = nn.Sequential(*layers)
+        # output_activation 已并入 net 最后一层；保留属性供外部读取
         self.output_activation = get_activation(output_activation or "linear")
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.output_activation(self.net(x))
+        return self.net(x)
 
 
 class SparseEmbedding(nn.Module):

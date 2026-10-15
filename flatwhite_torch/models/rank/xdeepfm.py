@@ -56,7 +56,9 @@ class xDeepFM(RankModelBase):
                 split_half=bool(config.get("cin_split_half", True)),
             )
             self.cin_out = nn.Linear(self.cin.output_dim, 1)  # 有 bias
-        self.pred = PredictionLayer(task=self.task, use_bias=False)
+        # use_bias=True 对齐原 TF 实现 PredictionLayer(task) 的默认行为
+        # （global_bias，可学习标量，初始化为 0）
+        self.pred = PredictionLayer(task=self.task, use_bias=True)
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         logit = self._linear_part(batch) + \

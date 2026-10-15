@@ -44,7 +44,9 @@ class DeepFM(RankModelBase):
         )
         self.dnn_out = nn.Linear(dnn_hidden[-1], 1, bias=False)
         self.fm = FM()
-        self.pred = PredictionLayer(task=self.task, use_bias=False)
+        # use_bias=True 对齐原 TF 实现 PredictionLayer(task) 的默认行为
+        # （global_bias，可学习标量，初始化为 0）
+        self.pred = PredictionLayer(task=self.task, use_bias=True)
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         linear_logit = self._linear_part(batch)            # (B, 1)

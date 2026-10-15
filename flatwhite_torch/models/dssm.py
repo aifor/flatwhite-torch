@@ -83,10 +83,23 @@ class DSSM(nn.Module):
                          if item_hidden else nn.Identity())
         self.pred = PredictionLayer(task="binary", use_bias=False)
 
+        # ---- MissValue：对齐原 TF DSSM 每个塔的 MissValueLayer ----
+        # TF 侧 user 塔 / item 塔各有一个独立实例（w2 init 1.0），
+        # 对各塔 dense 特征做逐特征可学习缩放 x·w2。
+        n_user_dense = sum(1 for s in self.user_specs
+                           if s.feature_type == FeatureType.DENSE)
+        n_item_dense = sum(1 for s in self.item_specs
+                           if s.feature_type == FeatureType.DENSE)
+        self.miss_w_user = (nn.Parameter(torch.ones(n_user_dense))
+                            if n_user_dense else None)
+        self.miss_w_item = (nn.Parameter(torch.ones(n_item_dense))
+                            if n_item_dense else None)
+
     def _tower_input(self, batch: Dict[str, torch.Tensor],
                      specs: List[FeatureSpec],
                      emb_dict: nn.ModuleDict,
-                     seq_emb_dict: nn.ModuleDict) -> torch.Tensor:
+                     seq_emb_dict: nn.ModuleDict,
+                     miss_w: torch.Tensor | None) -> torch.Tensor:
         parts = []
         for spec in specs:
             if spec.feature_type == FeatureType.SPARSE:
@@ -101,19 +114,24 @@ class DSSM(nn.Module):
         if dense_names:
             idx = [self.schema.dense.index(self.schema.get(n))
                    for n in dense_names]
-            parts.append(batch["dense"][:, idx])
+            d = batch["dense"][:, idx]
+            if miss_w is not None:
+                d = d * miss_w  # 对齐 TF MissValueLayer
+            parts.append(d)
         return torch.cat(parts, dim=1)
 
     def encode_user(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
         """user 塔前向（推理/召回向量导出用）。"""
         x = self._tower_input(batch, self.user_specs,
-                              self.user_emb, self.user_seq_emb)
+                              self.user_emb, self.user_seq_emb,
+                              self.miss_w_user)
         return l2_normalize(self.user_dnn(x))
 
     def encode_item(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
         """item 塔前向（推理/召回向量导出用）。"""
         x = self._tower_input(batch, self.item_specs,
-                              self.item_emb, self.item_seq_emb)
+                              self.item_emb, self.item_seq_emb,
+                              self.miss_w_item)
         return l2_normalize(self.item_dnn(x))
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:

@@ -121,7 +121,8 @@ flatwhite-torch/
 
 原 TF 版中尚未迁移的部分：`avro_cypher` 密文特征链路、
 大规模稀疏 embedding 的 torchrec 方案。TF 数值对齐见下节
-"TF 数值对齐计划"（调研已完成，逐模型对齐待做）。
+"TF 数值对齐计划"（deepfm/dcn/xdeepfm/dssm/wdl[linear] 已对齐通过，
+详见 docs/align_report.md）。
 按"一个模型一个 PR"的方式逐个移植。
 
 ## parquet IO 设计
@@ -400,6 +401,18 @@ onnxruntime 推理对结果 + 动态 batch）。
   的 512M 限制，下载约 5 分钟）；CPU 可跑，CUDA 不可用。
 - 对齐可行性冒烟：同权重 Dense+ReLU 在 TF 2.21 / torch 2.14
   下前向 max diff = 0.0，对齐链路走得通。
+
+### 对齐状态（2026-10-15 已执行，详见 docs/align_report.md）
+
+| 模型 | 状态 | max_diff | 备注 |
+|------|------|----------|------|
+| deepfm | ✅ 通过 | 4.8e-07 | logit/prob 双检 |
+| dcn | ✅ 通过 | 1.1e-06 | logit/prob 双检 |
+| xdeepfm | ✅ 通过 | 2.1e-06 | logit/prob 双检 |
+| dssm | ✅ 通过 | 3.8e-06 | user_vec/item_vec/score；原库 inner_product 全 batch 求和疑似 bug，未沿用 |
+| wdl | ✅ 通过（组件级） | 0.0 | 仅 linear 部分；torch 侧为 WDLV2 变体，端到端不同构 |
+
+工具链：`scripts/align/`。对齐中修复的 torch 侧问题：补 MissValueLayer（dense 逐特征缩放）、DNN 最后一层激活对齐 TF、PredictionLayer 默认 bias。容差 1e-5。
 
 ### 建议的对齐方案（逐模型）
 1. 环境二选一：

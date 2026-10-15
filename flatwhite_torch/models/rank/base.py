@@ -54,6 +54,17 @@ class RankModelBase(nn.Module):
         self.linear_dense_w = (nn.Linear(n_linear_dense, 1, bias=True)
                                if n_linear_dense else None)
 
+        # ---- MissValue：对齐原 TF MissValueLayer ----
+        # TF 侧 dense 特征先过 MissValueLayer（x·w2，w2 为逐特征可学习
+        # 缩放，init 1.0）；linear 路径与 dnn 路径各有一个独立实例。
+        # 缺失时输入 x≈0，输出≈0，保持原语义。
+        self.miss_w_linear = (nn.Parameter(torch.ones(n_linear_dense))
+                              if n_linear_dense else None)
+        n_dnn_dense = sum(1 for s in self.dnn_specs
+                          if s.feature_type == FeatureType.DENSE)
+        self.miss_w_dnn = (nn.Parameter(torch.ones(n_dnn_dense))
+                           if n_dnn_dense else None)
+
         # ---- embedding 部分：dnn + fm 共用一套 ----
         emb_names = {s.name for s in self.dnn_specs} | \
             {s.name for s in self.fm_specs}
@@ -91,7 +102,10 @@ class RankModelBase(nn.Module):
                        if s.feature_type == FeatureType.DENSE]
         if dense_specs and self.linear_dense_w is not None:
             idx = [self.schema.dense.index(s) for s in dense_specs]
-            terms.append(self.linear_dense_w(batch["dense"][:, idx]))
+            d = batch["dense"][:, idx]
+            if self.miss_w_linear is not None:
+                d = d * self.miss_w_linear  # 对齐 TF MissValueLayer
+            terms.append(self.linear_dense_w(d))
         if not terms:
             bsz = batch["label"].shape[0]
             return torch.zeros(bsz, 1, device=batch["label"].device)
@@ -142,7 +156,10 @@ class RankModelBase(nn.Module):
                        if s.feature_type == FeatureType.DENSE]
         if dense_specs:
             idx = [self.schema.dense.index(s) for s in dense_specs]
-            parts.append(batch["dense"][:, idx])
+            d = batch["dense"][:, idx]
+            if self.miss_w_dnn is not None:
+                d = d * self.miss_w_dnn  # 对齐 TF MissValueLayer
+            parts.append(d)
         return torch.cat(parts, dim=1)
 
     def _dnn_input_dim_excluding(self, exclude: tuple = ()) -> int:
