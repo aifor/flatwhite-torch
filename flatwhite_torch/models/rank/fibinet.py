@@ -18,7 +18,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema, FeatureType
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import DNN, BilinearInteraction, PredictionLayer, SENETLayer
 from .base import RankModelBase
 
@@ -56,7 +56,8 @@ class FiBiNET(RankModelBase):
             len(self.dense_specs),
         )
         self.dnn_out = nn.Linear(dnn_hidden[-1], 1, bias=False)
-        self.pred = PredictionLayer(task=self.task, use_bias=False)
+        # use_bias=True 对齐原 TF 实现 PredictionLayer(task) 的默认行为
+        self.pred = PredictionLayer(task=self.task, use_bias=True)
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         linear_logit = self._linear_part(batch)                 # (B, 1)
@@ -67,7 +68,10 @@ class FiBiNET(RankModelBase):
         parts = [bi.flatten(start_dim=1)]
         if self.dense_specs:
             idx = [self.schema.dense.index(s) for s in self.dense_specs]
-            parts.append(batch["dense"][:, idx])
+            d = batch["dense"][:, idx]
+            if self.miss_w_dnn is not None:
+                d = d * self.miss_w_dnn  # 对齐 TF MissValueLayer
+            parts.append(d)
         dnn_logit = self.dnn_out(self.dnn(torch.cat(parts, dim=1)))
         logit = linear_logit + dnn_logit
         return {"logit": logit, "prob": self.pred(logit)}

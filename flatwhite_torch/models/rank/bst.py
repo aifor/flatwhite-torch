@@ -22,7 +22,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import DNN, PredictionLayer, TransformerBlock
 from .base import RankModelBase
 

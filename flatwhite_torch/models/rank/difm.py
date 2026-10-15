@@ -20,7 +20,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema, FeatureType
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import DNN, FM, InteractingLayer, PredictionLayer
 from .base import RankModelBase
 
@@ -56,7 +56,8 @@ class DIFM(RankModelBase):
         )
         self.m_bit = nn.Linear(dnn_hidden[-1], field_size, bias=False)
         self.fm = FM()
-        self.pred = PredictionLayer(task=self.task, use_bias=False)
+        # use_bias=True 对齐原 TF 实现 PredictionLayer(task) 的默认行为
+        self.pred = PredictionLayer(task=self.task, use_bias=True)
 
     def _linear_part_weighted(self, batch: Dict[str, torch.Tensor],
                               factor: torch.Tensor) -> torch.Tensor:
@@ -76,7 +77,10 @@ class DIFM(RankModelBase):
                        if s.feature_type == FeatureType.DENSE]
         if dense_specs and self.linear_dense_w is not None:
             idx = [self.schema.dense.index(s) for s in dense_specs]
-            terms.append(self.linear_dense_w(batch["dense"][:, idx]))
+            d = batch["dense"][:, idx]
+            if self.miss_w_linear is not None:
+                d = d * self.miss_w_linear  # 对齐 TF MissValueLayer
+            terms.append(self.linear_dense_w(d))
         if not terms:
             bsz = batch["label"].shape[0]
             return torch.zeros(bsz, 1, device=batch["label"].device)

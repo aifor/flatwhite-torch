@@ -69,6 +69,46 @@ def build_torch_wdl():
     return WideAndDeep(schema, cfg).eval(), schema, cfg
 
 
+def build_torch_autoint():
+    from flatwhite_torch.models.rank.autoint import AutoInt
+    schema = common.make_torch_schema()
+    cfg = common.make_torch_config(
+        {"att_layer_num": 3, "att_embedding_size": 8,
+         "att_head_num": 2, "att_res": True})
+    return AutoInt(schema, cfg).eval(), schema, cfg
+
+
+def build_torch_fibinet():
+    from flatwhite_torch.models.rank.fibinet import FiBiNET
+    schema = common.make_torch_schema()
+    cfg = common.make_torch_config(
+        {"bilinear_type": "interaction", "reduction_ratio": 3})
+    return FiBiNET(schema, cfg).eval(), schema, cfg
+
+
+def build_torch_nfm():
+    from flatwhite_torch.models.rank.nfm import NFM
+    schema = common.make_torch_schema()
+    cfg = common.make_torch_config()
+    return NFM(schema, cfg).eval(), schema, cfg
+
+
+def build_torch_pnn():
+    from flatwhite_torch.models.rank.pnn import PNN
+    schema = common.make_torch_schema()
+    cfg = common.make_torch_config(
+        {"use_inner": True, "use_outer": True, "kernel_type": "mat"})
+    return PNN(schema, cfg).eval(), schema, cfg
+
+
+def build_torch_afm():
+    from flatwhite_torch.models.rank.afm import AFM
+    schema = common.make_torch_schema()
+    cfg = common.make_torch_config(
+        {"use_attention": True, "attention_factor": 8, "afm_dropout": 0.0})
+    return AFM(schema, cfg).eval(), schema, cfg
+
+
 def dssm_torch_batch(np_batch, torch_mod):
     """DSSM 专用 torch batch（u_/i_ 特征名）。"""
     torch = torch_mod
