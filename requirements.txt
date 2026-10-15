@@ -1,6 +1,17 @@
-torch>=2.0
-pyarrow>=12.0
-pyyaml>=6.0
-pandas>=1.5
-numpy>=1.24
-cryptography>=40.0  # 密文列 AES-GCM 加解密（io/cipher）
+# 已废弃（deprecated）：项目已迁移到 uv 管理，请用 pyproject.toml + uv.lock。
+# 保留此文件仅作参考，对应关系如下：
+#
+#   旧（本文件）            ->  新（pyproject.toml，pin 到 2026-10-15 PyPI 最新稳定版）
+#   torch>=2.0              ->  torch==2.14.1
+#   pyarrow>=12.0           ->  pyarrow==26.0.0
+#   pyyaml>=6.0             ->  pyyaml==6.0.3
+#   pandas>=1.5             ->  pandas==3.0.6
+#   numpy>=1.24             ->  numpy==2.5.4
+#   cryptography>=40.0      ->  cryptography==50.0.2
+#
+# 安装方式：
+#   uv sync              # 默认依赖（CPU 可用）
+#   uv sync --extra dev  # + pytest
+#   uv sync --extra gpu  # + torchrec（需 CUDA；版本须与 torch 严格对齐）
+#   uv sync --extra trt  # + TensorRT（需 CUDA）
+#   uv sync --extra serve  # + tritonclient

@@ -18,7 +18,7 @@ name = "flatwhite-torch"
 version = "0.1.0"
 description = "flatwhite 推荐系统 torch 迁移版（排序/召回/多任务 + 训练/导出/部署）"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
     "torch==2.14.1",
     "pyarrow==26.0.0",
@@ -40,6 +40,13 @@ gpu = [
 # TensorRT 推理加速：ONNX -> TRT engine 构建与推理。
 # 需要 CUDA + TensorRT 环境；torch-tensorrt 的版本与 torch 主版本配对（2.14.x），
 # 且 torch-tensorrt 2.14.0 要求 tensorrt<11.2.0，故 pin 11.1.0.106（11.1.x 最新）。
+# TensorRT 推理加速：ONNX -> TRT engine 构建与推理。
+# 需要 CUDA + TensorRT 环境；torch-tensorrt 的版本与 torch 主版本配对（2.14.x），
+# 且 torch-tensorrt 2.14.0 要求 tensorrt<11.2.0，故 pin 11.1.0.106（11.1.x 最新）。
+# 注意：tensorrt 的 PyPI 包是 sdist stub（wheel-stub 构建时从 pypi.nvidia.com
+# 下载数百 MB 二进制），`uv lock` / `uv sync --extra trt` 需要能访问外网；
+# 本仓库的 uv.lock 未包含 trt（CI/开发机网络受限），GPU 机器上执行
+# `uv lock` 刷新后再 `uv sync --extra trt`。
 trt = [
     "tensorrt==11.1.0.106",
     "torch-tensorrt==2.14.0",

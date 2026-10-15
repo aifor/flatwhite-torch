@@ -174,8 +174,19 @@ uv sync
 uv sync --extra dev
 # GPU 机器：torchrec 大表 / TensorRT / tritonclient
 uv sync --extra gpu        # torchrec+fbgemm-gpu，版本须与 torch 严格对齐
-uv sync --extra trt        # TensorRT 导出
+uv sync --extra trt        # TensorRT 导出（见下）
 uv sync --extra serve      # tritonclient
+
+# 说明：
+# - 依赖 pin 到 2026-10-15 的 PyPI 最新稳定版，见 pyproject.toml；
+#   升级用 `uv lock --upgrade` 整体刷新并重跑 tests/ 回归。
+# - requires-python>=3.12（numpy 2.5.x 不再支持 3.10/3.11）。
+# - uv.lock 未提交到仓库（体积超出推送通道单文件限制），
+#   首次使用请 `uv lock` 生成；`requirements.txt` 已废弃，仅作对照。
+# - [trt] extra 的 tensorrt 是 sdist stub，lock/安装时从 pypi.nvidia.com
+#   下载数百 MB 二进制，网络受限的机器上 `uv sync` 会卡住，
+#   此时用 `uv sync --frozen`（用已有 lock，不重新解析），
+#   trt 相关请到 GPU 机器上装。
 
 # 1. 生成合成测试数据
 python tests/make_synthetic_data.py --out /tmp/fwtest
