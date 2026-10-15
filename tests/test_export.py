@@ -29,7 +29,7 @@ sys.path.insert(0, "tests")
 from flatwhite_torch.export import export_onnx, export_torchscript
 from flatwhite_torch.features.config import schema_from_yaml
 import flatwhite_torch.models  # noqa: F401 触发模型注册
-from flatwhite_torch.registry import MODELS
+from flatwhite_torch.models.registry import MODELS
 from test_rank_models_batch3 import BASE_CFG, make_batch
 
 

@@ -27,7 +27,7 @@ sys.path.insert(0, ".")
 from flatwhite_torch.features.config import schema_from_yaml
 from flatwhite_torch.losses import binary_ce_with_logits
 from flatwhite_torch.models.layers import CIN, FM, CrossNet, Dice
-from flatwhite_torch.registry import MODELS
+from flatwhite_torch.models.registry import MODELS
 from flatwhite_torch.train.dataloader import build_from_schema
 
 BASE_CFG = {

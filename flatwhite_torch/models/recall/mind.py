@@ -33,7 +33,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import (CapsuleLayer, DNN, LabelAwareAttention, PredictionLayer,
                       adaptive_interest_num, l2_normalize,
                       mask_user_embedding)

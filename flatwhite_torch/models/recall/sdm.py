@@ -36,7 +36,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import (DynamicMultiRNN, PredictionLayer, QueryAttentionPooling, SelfMultiHeadAttention, UserAttention, get_activation, l2_normalize)
 from .base import RecallModelBase
 from ...embedding import build_embedding_table

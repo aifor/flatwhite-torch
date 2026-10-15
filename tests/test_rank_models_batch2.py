@@ -33,7 +33,7 @@ from flatwhite_torch.models.layers import (AFMLayer, BiInteractionPooling,
                                             InnerProductLayer,
                                             InteractingLayer,
                                             OuterProductLayer, SENETLayer)
-from flatwhite_torch.registry import MODELS
+from flatwhite_torch.models.registry import MODELS
 from flatwhite_torch.train.dataloader import build_from_schema
 
 BASE_CFG = {
