@@ -84,6 +84,12 @@ class FeatureSchema:
     # 样本过滤条件：[(列名, 操作符, 值)]，如 [("is_train", "==", 1)]
     # 会被下推到 parquet 读取层做谓词过滤。
     filters: List[tuple] = field(default_factory=list)
+    # TFRecord 字段映射（TFRecordParser 用）：
+    #   {<schema 特征/标签名>: {"key": <Example 内 key>,
+    #                          "kind": "bytes"|"int"|"float",
+    #                          "multi": true|false}}
+    # 未配置的特征走默认映射（key=特征名，kind 按 value_type 推导）。
+    tfrecord_fields: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def get(self, name: str) -> Optional[FeatureSpec]:
         for f in self.features:

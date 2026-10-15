@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""torch IterableDataset：从 parquet 流式读取并做 CPU 预处理。
+"""torch IterableDataset：从 parser 流式读取并做 CPU 预处理。
 
 设计要点：
     1. 多 worker 并行：每个 worker 在 __iter__ 里用
        torch.utils.data.get_worker_info() 取 worker_id / num_workers，
        对 parser.plan_row_groups() 的读取计划按 worker 分片，
-       每个 worker 只读属于自己的 (文件, row_group) 子集。
+       每个 worker 只读属于自己的计划单元子集
+       （parquet 按 (文件, row_group) 分片；TFRecord 按文件分片）。
     2. 单 worker / num_workers=0 时读全量计划。
     3. 每行经过 transforms 做 CPU 预处理：
        sparse -> 哈希 id 列表；dense -> transform 后 float；
@@ -17,6 +18,9 @@
        identity-> (B, Ni) LongTensor
        label   -> (B,) FloatTensor（主标签）
        label:<name> -> (B,) FloatTensor（extra_labels，多任务用）
+
+parser 只需产出与 ParquetParser 相同的行格式（Dict[str, list]，
+key 为 schema 特征名/标签名），并实现 plan_row_groups/iter_plan。
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ import torch
 from torch.utils.data import IterableDataset
 
 from ..features.schema import FeatureSchema, FeatureSpec, FeatureType, ValueType
-from ..io.parquet_parser import ParquetParser
+from ..io.base_parser import BaseParser
 from . import transforms as T
 
 
@@ -36,10 +40,14 @@ def _to_int_list(values, spec: FeatureSpec) -> List[int]:
     return T.hash_sparse_ids(list(values) if values is not None else [], spec)
 
 
-class ParquetIterableDataset(IterableDataset):
-    """parquet 流式数据集。"""
+class BaseIterableDataset(IterableDataset):
+    """通用流式数据集：parser + schema + CPU 预处理。
 
-    def __init__(self, parser: ParquetParser, schema: FeatureSchema,
+    ParquetIterableDataset 是它的历史名称（别名保留）；
+    TFRecord 用 TFRecordIterableDataset（同样是别名）。
+    """
+
+    def __init__(self, parser: BaseParser, schema: FeatureSchema,
                  batch_rows: int = 4096,
                  partitions: Optional[List[str]] = None,
                  row_groups_per_task: int = 1,
@@ -85,6 +93,14 @@ class ParquetIterableDataset(IterableDataset):
             elif spec.feature_type == FeatureType.IDENTITY:
                 row[spec.name] = int(v) if v is not None else 0
         return row
+
+
+class ParquetIterableDataset(BaseIterableDataset):
+    """向后兼容别名：原 parquet 数据集类名，行为与 BaseIterableDataset 一致。"""
+
+
+class TFRecordIterableDataset(BaseIterableDataset):
+    """TFRecord 数据集别名（parser 传 TFRecordParser），行为与基类一致。"""
 
 
 def collate_batch(rows: List[Dict], schema: FeatureSchema) -> Dict[str, torch.Tensor]:

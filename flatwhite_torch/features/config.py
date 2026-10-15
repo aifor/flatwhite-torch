@@ -97,6 +97,7 @@ def schema_from_dict(cfg: Dict[str, Any]) -> FeatureSchema:
         extra_labels=extra_labels,
         partition_cols=list(cfg.get("partition_cols", []) or []),
         filters=filters,
+        tfrecord_fields=dict(cfg.get("tfrecord_fields", {}) or {}),
     )
 
 

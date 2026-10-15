@@ -17,7 +17,8 @@ flatwhite-torch/
 │   │   └── config.py      # YAML -> FeatureSchema
 │   ├── io/            # 数据解析器
 │   │   ├── base_parser.py     # 抽象基类（对齐原 BaseDataParser 接口）
-│   │   └── parquet_parser.py  # pyarrow.dataset：分区裁剪/投列裁剪/谓词下推/按 row group 批读
+│   │   ├── parquet_parser.py  # pyarrow.dataset：分区裁剪/投列裁剪/谓词下推/按 row group 批读
+│   │   └── tfrecord_parser.py # TFRecord：纯 Python 实现（不依赖 TF），按文件分片
 │   ├── data/          # torch 数据层
 │   │   ├── dataset.py     # IterableDataset（多 worker 按 row group 分片）+ collate_batch
 │   │   └── transforms.py  # pad_or_trunc / 稀疏 id 哈希（对齐原 base_dataparser 语义）
@@ -108,6 +109,7 @@ flatwhite-torch/
     ├── test_dien_auxloss.py    # DIEN auxiliary loss 验证（21 项）
     ├── test_export.py          # 导出验证（TorchScript/ONNX，14 项）
     └── test_cipher_parquet.py  # 密文列解析验证（19 项，密钥临时生成）
+    └── test_tfrecord.py      # TFRecord 解析验证（编解码/CRC/端到端/parquet 一致性）
 ```
 
 ### 新旧路径对照表（架构重构后）
@@ -164,6 +166,43 @@ flatwhite-torch/
 - **CPU 预处理**：字符串 id 用稳定哈希（md5，跨进程一致）映射到
   `[0, hash_bucket)`；序列 `pad_or_trunc` 语义与原 `BaseDataParser._pad_or_trunc`
   一致（超长取前 N，不足尾部补 0）。
+
+## 数据格式：parquet / TFRecord
+
+| 格式 | parser | 分片 | 说明 |
+|---|---|---|---|
+| parquet（默认） | `ParquetParser` | row group | 列式；分区裁剪/投列裁剪/谓词下推 |
+| TFRecord | `TFRecordParser` | 文件 | 原 flatwhite 训练格式；纯 Python 实现，不依赖 tensorflow |
+
+TFRecord 用法：`build_dataloader(..., data_format="tfrecord")` 或
+`train.py --data-format tfrecord`。data_root 可以是目录或单个 `.tfrecord` 文件。
+
+字段映射走 `schema.tfrecord_fields`（YAML 可配），未配置走默认映射
+（key=特征名，kind 按 value_type 推导；sparse/seq/dense 取多值，
+identity/label 取单值）：
+
+```yaml
+tfrecord_fields:
+  user_id: {key: uid, kind: bytes}   # kind: bytes|int|float
+```
+
+CRC 校验：`TFRecordParser(..., on_crc_error="raise"|"skip")`。
+限制：行式存储，无谓词下推；`schema.filters` 对 TFRecord 无效。
+
+## DataLoader 预读取调优
+
+`build_dataloader` / `build_from_schema` / `train.py` 支持：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `prefetch_factor` | 2 | 每个 worker 预取 batch 数 |
+| `pin_memory` | 有 CUDA 则 True | 锁页内存加速 H2D 拷贝 |
+| `persistent_workers` | num_workers>0 则 True | worker 常驻，多 epoch 免重启 |
+| `pin_memory_device` | "" | 如 `cuda:0` |
+
+`train.py` CLI：`--prefetch-factor`、`--pin-memory`/`--no-pin-memory`、
+`--persistent-workers`/`--no-persistent-workers`、`--pin-memory-device`。
+详细调优指南见 `docs/runbook_data_perf.md`。
 
 ## 快速开始
 

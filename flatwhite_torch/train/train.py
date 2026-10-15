@@ -41,11 +41,10 @@ from ..models.registry import (MODELS, build_from_config, build_loss,
                          build_model, build_optimizer)
 from ..models import DSSM, WideAndDeep  # noqa: F401（触发模型注册）
 from .callbacks import Callback, CallbackList
-from .dataloader import build_from_schema
+from .dataloader import build_from_schema, build_parser, loader_kwargs
 from .metrics import MetricSet, build_metric
-from ..data.dataset import ParquetIterableDataset, collate_batch
+from ..data.dataset import BaseIterableDataset, collate_batch
 from ..features.config import schema_from_yaml
-from ..io.parquet_parser import ParquetParser
 from functools import partial
 from torch.utils.data import DataLoader
 
@@ -57,12 +56,16 @@ DEFAULT_LOSS = {"wdl": "binary_ce", "dssm": "inbatch_softmax"}
 
 def build_loader_for_rank(schema_path: str, data_root: str, batch_size: int,
                           num_workers: int, rank: int, world_size: int,
-                          partitions=None) -> DataLoader:
-    """按 rank 对 row group 计划做分片，避免多卡重复读同一数据。"""
+                          partitions=None, data_format: str = "parquet",
+                          prefetch_factor: int = 2,
+                          pin_memory: Optional[bool] = None,
+                          persistent_workers: Optional[bool] = None,
+                          pin_memory_device: str = "") -> DataLoader:
+    """按 rank 对读取计划做分片，避免多卡重复读同一数据。"""
     from ..features.schema import FeatureSchema  # noqa
     schema = schema_from_yaml(schema_path)
-    parser = ParquetParser(schema, data_root)
-    dataset = ParquetIterableDataset(parser, schema, partitions=partitions)
+    parser = build_parser(schema, data_root, data_format)
+    dataset = BaseIterableDataset(parser, schema, partitions=partitions)
     # rank 级分片：重写 _my_plan 的分片逻辑
     full_plan = parser.plan_row_groups(partitions)
     rank_plan = full_plan[rank::world_size]
@@ -78,7 +81,9 @@ def build_loader_for_rank(schema_path: str, data_root: str, batch_size: int,
 
     dataset._my_plan = _ranked_plan
     return DataLoader(dataset, batch_size=batch_size, num_workers=num_workers,
-                      collate_fn=partial(collate_batch, schema=schema))
+                      collate_fn=partial(collate_batch, schema=schema),
+                      **loader_kwargs(num_workers, prefetch_factor, pin_memory,
+                                      persistent_workers, pin_memory_device))
 
 
 def _compute_loss(model_out, batch, loss_fn, loss_name, aux_w):
@@ -203,6 +208,22 @@ def main():
                     help="Callback 式 ckpt 目录；留空则用旧的每 epoch 存 save-dir 逻辑")
     ap.add_argument("--checkpoint-best", action="store_true",
                     help="配合 --checkpoint-dir：按最优 loss 存 best.pt")
+    # --- 数据格式 / DataLoader 预读取（可选；不传则与旧版一致）---
+    ap.add_argument("--data-format", default="parquet",
+                    choices=["parquet", "tfrecord"], help="输入数据格式")
+    ap.add_argument("--prefetch-factor", type=int, default=2,
+                    help="每个 DataLoader worker 预取的 batch 数")
+    ap.add_argument("--pin-memory", dest="pin_memory", action="store_true",
+                    default=None, help="启用 pin_memory（默认：有 CUDA 才启用）")
+    ap.add_argument("--no-pin-memory", dest="pin_memory", action="store_false",
+                    help="禁用 pin_memory")
+    ap.add_argument("--persistent-workers", dest="persistent_workers",
+                    action="store_true", default=None,
+                    help="worker 常驻（默认：num_workers>0 时启用）")
+    ap.add_argument("--no-persistent-workers", dest="persistent_workers",
+                    action="store_false", help="每个 epoch 重启 worker")
+    ap.add_argument("--pin-memory-device", default="",
+                    help="pin_memory 的目标设备，如 cuda:0（留空用默认）")
     args = ap.parse_args()
 
     rank, world_size = 0, 1
@@ -246,7 +267,10 @@ def main():
 
     loader = build_loader_for_rank(
         args.schema, args.data_root, args.batch_size, args.num_workers,
-        rank, world_size)
+        rank, world_size, data_format=args.data_format,
+        prefetch_factor=args.prefetch_factor, pin_memory=args.pin_memory,
+        persistent_workers=args.persistent_workers,
+        pin_memory_device=args.pin_memory_device)
 
     if args.train_config:
         save_name = train_cfg.get("model", {}).get("name", args.model)

@@ -13,10 +13,14 @@ from .cipher import (
 )
 from .cipher_parquet_parser import CipherParquetParser
 from .parquet_parser import ParquetParser
+from .tfrecord_parser import TFRecordParser, iter_tfrecord, parse_example
 
 __all__ = [
     "BaseParser",
     "ParquetParser",
+    "TFRecordParser",
+    "iter_tfrecord",
+    "parse_example",
     "CipherParquetParser",
     "KeyProvider",
     "EnvKeyProvider",
