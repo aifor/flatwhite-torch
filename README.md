@@ -67,9 +67,11 @@ flatwhite-torch/
 │   │       ├── base.py       # MultiTaskModelBase：多标签映射
 │   │       ├── sharedbottom.py / mmoe.py / ple.py / esmm.py
 │   ├── registry.py    # 兼容 shim（实际实现见 models/registry.py）
-│   ├── export/        # 模型导出
+│   ├── export/        # 模型导出与推理加速
 │   │   ├── __init__.py
-│   │   └── export.py      # DictBatchWrapper + export_torchscript / export_onnx
+│   │   ├── export.py      # DictBatchWrapper + export_torchscript / export_onnx
+│   │   ├── tensorrt.py    # ONNX -> TensorRT engine（GPU 机器，需 --extra trt）
+│   │   └── triton/        # Triton model repository 生成 + client 示例
 │   ├── losses/        # 损失函数（移植原 loss_util.py 常用损失）
 │   └── train/         # 训练入口
 │       ├── dataloader.py  # schema -> DataLoader 组装
@@ -166,7 +168,14 @@ flatwhite-torch/
 ## 快速开始
 
 ```bash
-pip install -r requirements.txt
+# uv 管理（推荐）：默认依赖 CPU 可用
+uv sync
+# 开发（含 pytest）
+uv sync --extra dev
+# GPU 机器：torchrec 大表 / TensorRT / tritonclient
+uv sync --extra gpu        # torchrec+fbgemm-gpu，版本须与 torch 严格对齐
+uv sync --extra trt        # TensorRT 导出
+uv sync --extra serve      # tritonclient
 
 # 1. 生成合成测试数据
 python tests/make_synthetic_data.py --out /tmp/fwtest
@@ -474,8 +483,9 @@ parser 里没有任何密码学代码。
 | 梯度 | 稠密 | 稀疏（TBE） | 稀疏（`sparse=True`，配 SparseAdam） |
 
 核心语义：
-- 训练时 unseen key 自动分配新行（dict 映射 + 紧凑 `nn.Embedding`），
-  batch 内 `torch.unique` 去重后查表；频次按训练 forward 累加；
+- 训练时 unseen key 自动分配新行（C++ 开放寻址哈希表映射，见下；
+  无编译环境时降级为 Python dict，行为一致），batch 内 `torch.unique`
+  去重后批量查/插；频次按训练 forward 累加；
 - `freeze()` 后转推理：unseen key 映射为零向量，不再分配；
   `eval()` 模式同样不分配；
 - 推理裁剪流程：`freeze()` → `prune(min_freq=5)`（或 `keep_ratio=0.8`）
@@ -483,7 +493,29 @@ parser 里没有任何密码学代码。
 - 扩容会替换底层参数对象：训练中途扩容后需重建优化器
   （建议把 `dynamic_init_capacity` 设大，或只在 warmup 期让表增长）。
 
-测试见 `tests/test_dynamic_embedding.py`（41 项）。
+测试见 `tests/test_dynamic_embedding.py`（41 项）与
+`tests/test_dynamic_cpp.py`（C++/dict 双实现一致性 + 性能对比，20 项）。
+
+#### C++ 哈希表扩展（可选，但推荐）
+
+`dynamic` 后端的 key→行号映射默认走 C++ 实现
+（`flatwhite_torch/embedding/csrc/`：自研开放寻址哈希表，
+线性探测 + splitmix64，纯 C++20 无外部依赖，单线程假设）：
+
+```bash
+cd <repo> && python setup.py build_ext --inplace   # 需 torch + g++
+# 产物：flatwhite_torch/embedding/_dyn_emb*.so（已加入 .gitignore，不进 git）
+```
+
+- 行为：`dynamic.py` 在 import 成功时自动使用 C++ 版；
+  构建失败/缺失时自动降级为 Python dict，API 与数值行为完全一致；
+- 开关：`dynamic_backend: auto`（默认，优先 C++）/ `cpp`（强制，缺失则报错）
+  / `python`（强制 dict）；
+- 实测（本机 CPU，10 万 key，含 forward pooling 开销）：
+  插入 0.355s → 0.068s（**x5.2**），查询 0.077s → 0.050s（**x1.6**）；
+- C++ 单测：`g++ -O2 -std=c++20 -I flatwhite_torch/embedding/csrc flatwhite_torch/embedding/csrc/test_hash_map.cpp flatwhite_torch/embedding/csrc/hash_map.cpp -o /tmp/test_hash_map && /tmp/test_hash_map`
+  （覆盖 rehash/高冲突/INT64_MAX/clear，断言行号稠密互异、频次总和一致）；
+- 限制：哈希表本身单线程；训练中途扩容仍需重建优化器（见上）。
 
 ### 第六批：DIEN auxiliary loss + 模型导出
 
@@ -512,6 +544,21 @@ DIEN auxiliary loss（对齐原 `tl/deepcxr/models/sequence/dien.py`
   推理时按 ONNX session 的实际输入名喂数据
 - 注意：DIEN 这类有 pack/pad 数据依赖控制流的序列模型，trace
   可能失真，导出建议用 `method="script"` 或直接部署 torch 模型
+
+### 推理加速：TensorRT + Triton
+
+- `export.tensorrt.export_to_tensorrt(model, sample_batch, engine_path,
+  fp16=True, min/opt/max_batch=...)`：torch → ONNX → TensorRT engine，
+  动态 batch 走 optimization profile 三档；`load_tensorrt_engine(path)`
+  返回推理封装（需 pycuda）。GPU 机器执行，`uv sync --extra trt`。
+- `export.triton.gen_model_repo(...)`：生成标准 Triton model repository
+  （`models/<name>/{config.pbtxt,1/model.onnx|model.plan}`），config.pbtxt
+  的 input/output dims/dtype 可从 sample_batch 自动推导
+  （`io_from_sample_batch`），backend 二选一 onnxruntime/tensorrt。
+  本机 CPU 可生成，无需 server。
+- `export.triton.triton_client_example`：tritonclient HTTP/gRPC 推理示例。
+- 完整上线流程见 `docs/runbook_triton_deploy.md`（ckpt → 导出 →
+  生成 repo → tritonserver 启动 → 压测要点）。
 
 验证：`python tests/test_dien_auxloss.py`（21 项：aux 前向/反向、
 aux_net 与 GRU 梯度、关闭时主干一致性、weight=0 退化、T=1 边界、

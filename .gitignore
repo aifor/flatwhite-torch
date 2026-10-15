@@ -5,6 +5,10 @@ __pycache__/
 .venv/
 venv/
 
+# C++ 扩展产物：只留源码 + 构建脚本，二进制不进 git
+*.so
+build/
+
 # 密钥：绝不进 git
 *.key
 *.pem
