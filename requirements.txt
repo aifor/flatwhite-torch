@@ -3,3 +3,4 @@ pyarrow>=12.0
 pyyaml>=6.0
 pandas>=1.5
 numpy>=1.24
+cryptography>=40.0  # 密文列 AES-GCM 加解密（io/cipher）

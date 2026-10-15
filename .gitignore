@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 密钥：绝不进 git
+*.key
+*.pem
+secrets/
+.env
+
+# 数据与临时文件
+/tmp/
+*.parquet
+
+# IDE
+.idea/
+.vscode/

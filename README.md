@@ -99,7 +99,8 @@ flatwhite-torch/
     ├── test_recall_models.py   # 第四批召回模型验证（4 模型+胶囊/注意力算子）
     ├── test_multitask_models.py# 第五批多任务验证（4 模型+fm/ncf）
     ├── test_dien_auxloss.py    # DIEN auxiliary loss 验证（21 项）
-    └── test_export.py          # 导出验证（TorchScript/ONNX，14 项）
+    ├── test_export.py          # 导出验证（TorchScript/ONNX，14 项）
+    └── test_cipher_parquet.py  # 密文列解析验证（19 项，密钥临时生成）
 ```
 
 ## registry + YAML 驱动（新增）
@@ -160,6 +161,8 @@ python tests/test_rank_models.py --data-root /tmp/fwtest
 # 2c. DIEN auxiliary loss / 导出验证（无需 parquet）
 python tests/test_dien_auxloss.py
 python tests/test_export.py
+# 2d. 密文列 parquet 解析验证（19 项，密钥临时生成）
+python tests/test_cipher_parquet.py
 
 # 3. 训练（单机）
 python -m flatwhite_torch.train.train \
@@ -350,11 +353,56 @@ in-batch softmax 反向、ncf 前向反向+独立导出、extra_labels
 
 1. 大规模稀疏 embedding：已接入 `flatwhite_torch/embedding/` 统一后端
    （见下节"embedding 后端选择"）；亿级表需 GPU + torchrec + fbgemm-gpu。
-2. 密文特征链路（原 `avro_cypher_dataparser`）未迁移：parquet 没有行级加密语义，
-   需要单独设计列加密或入库前解密方案。
+2. 密文特征链路：已迁移为列值级 AES-GCM 方案（见下节"密文链路"）；
+   与原库语义不同，需要数据侧配合重写。
 3. 原 TF 图模式中的 `tf.cond` 等动态逻辑，移植到 torch 时需逐个检查语义。
 4. 每个新移植的模型上线前必须做数值对齐和线上 metric 灰度对比（见下节
    "TF 数值对齐计划"）。
+
+### 第九批：密文列 parquet 解析
+
+## 密文链路
+
+`flatwhite_torch/io/` 提供列值级密文方案：
+
+- `cipher.py`：`KeyProvider` 密钥提供者抽象（`EnvKeyProvider` 环境变量 /
+  `FileKeyProvider` 密钥文件 / `DictKeyProvider` 仅测试用）+
+  AES-GCM 单值加解密（`encrypt_value`/`decrypt_value`，
+  输出 `nonce(12B) || ciphertext || tag(16B)` 存 parquet binary 列）。
+  密钥绝不进代码、日志和异常信息。
+- `cipher_parquet_parser.py`：`CipherParquetParser(ParquetParser)`，
+  投列读取后、batch 组装前解密密文列，是 `ParquetParser` 的直接替换
+  （`data.Dataset` 无需改动）。解密失败策略 `on_decrypt_error`：
+  `raise`（默认）/ `skip`（丢行）/ `null`（置 None）。
+
+```python
+parser = CipherParquetParser(
+    schema, data_root,
+    cipher_columns={"secret": {"key_id": "k1"}},   # 列名 -> key_id
+    key_provider=EnvKeyProvider(),                 # FLATWHITE_CIPHER_KEY_K1
+    on_decrypt_error="raise",
+)
+```
+
+限制：密文列不支持按明文谓词下推（filter 只能作用于明文列）。
+
+### 从 avro_cypher 迁移的操作步骤
+
+原库语义（`data_io/avro_cypher_dataparser.py`）：
+cipher 只是**列名级映射**——开启时 Hive 表特征列名为
+`cipher_prefix + 原列名`（label 列不加密），真正的加解密在数仓层，
+parser 里没有任何密码学代码。
+
+迁移到本方案需要数据侧配合（语义变更）：
+
+1. 数仓侧：对需要加密的列，用 `encrypt_value`（或等价 AES-GCM 实现）
+   逐值加密后写成 parquet binary 列（列名保持原特征名即可，不再需要前缀）。
+2. 密钥分发：把 base64 密钥放到训练环境的 `FLATWHITE_CIPHER_KEY_<KEY_ID>`
+   环境变量，或 600 权限的密钥文件（`FileKeyProvider`）。
+3. 训练侧：`ParquetParser` 换成 `CipherParquetParser`，配置
+   `cipher_columns` 映射；`Dataset`/`DataLoader` 其余不动。
+4. 验证：先用 `tests/test_cipher_parquet.py` 的方式造小规模加密数据
+   跑通解密，再切全量。
 
 ### 第八批：torchrec 大规模 embedding 集成
 
