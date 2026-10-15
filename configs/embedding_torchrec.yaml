@@ -1,0 +1,26 @@
+# embedding 后端配置示例：torchrec 大规模稀疏 embedding
+#
+# 后端选择（embedding_backend）：
+#   torch    - 强制 nn.Embedding（原 SparseEmbedding 语义）
+#   torchrec - 强制 torchrec EmbeddingBagCollection（TBE）；
+#              不可用时按 torchrec_fallback 决定降级或报错
+#   auto     - 默认；hash_bucket >= torchrec_min_buckets 且 torchrec
+#              可用时用 torchrec，否则用 torch（默认行为与原来一致）
+model: deepfm
+embedding_backend: torchrec        # 本示例强制 torchrec
+
+# auto 模式阈值：桶数达到该值才切 torchrec（默认 1000000）
+torchrec_min_buckets: 1000000
+
+# torchrec 不可用时的行为：true=警告并降级为 torch；false=直接报错
+torchrec_fallback: true
+
+# torchrec 量化：fp32 / fp16 / int8（int8 省显存，适合推理/大表）
+torchrec_quant: fp32
+
+# torchrec EBC 设备：cpu / cuda（训练建议 cuda）
+torchrec_device: cuda
+
+# 其余为 deepfm 常规配置（略，见 configs/rank_deepfm.yaml）
+embedding_dim: 16
+dnn_hidden_units: [256, 128]
