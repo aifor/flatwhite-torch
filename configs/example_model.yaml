@@ -1,0 +1,19 @@
+# registry + YAML config 驱动示例：搬一个模型就是"实现 + 注册 + 配个 yaml"
+model:
+  name: wdl
+  params:
+    task: binary
+    embedding_dim: 8
+    region_number: 2
+    linear_features: [user_id, item_id, cate_id]
+    dnn_features: [user_id, item_id, cate_id]
+    bias_features: []
+
+loss:
+  name: binary_ce
+  params: {}
+
+optimizer:
+  name: adam
+  params:
+    lr: 0.001

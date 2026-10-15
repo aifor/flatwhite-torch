@@ -16,7 +16,7 @@ import torch
 import torch.nn as nn
 
 from ...features.schema import FeatureSchema
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import AFMLayer, FM, PredictionLayer
 from .base import RankModelBase
 
@@ -37,7 +37,8 @@ class AFM(RankModelBase):
             )
         else:
             self.fm = FM()
-        self.pred = PredictionLayer(task=self.task, use_bias=False)
+        # use_bias=True 对齐原 TF 实现 PredictionLayer(task) 的默认行为
+        self.pred = PredictionLayer(task=self.task, use_bias=True)
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         linear_logit = self._linear_part(batch)                 # (B, 1)

@@ -26,11 +26,12 @@ from .fgcnn import FGCNN
 from .fibinet import FiBiNET
 from .nfm import NFM
 from .pnn import PNN
+from .wdl import WideAndDeep
 from .xdeepfm import xDeepFM
 
 __all__ = [
     "RankModelBase",
     "AFM", "AutoInt", "DCN", "DeepFM", "DIFM", "FiBiNET", "NFM", "PNN",
-    "xDeepFM",
+    "WideAndDeep", "xDeepFM",
     "BST", "DIEN", "DIN", "DSIN", "FGCNN",
 ]

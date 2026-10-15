@@ -18,7 +18,7 @@ from typing import Dict
 
 import torch
 
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import PredictionLayer, l2_normalize
 from .base import RecallModelBase
 

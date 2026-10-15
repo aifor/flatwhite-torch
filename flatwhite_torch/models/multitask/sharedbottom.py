@@ -13,7 +13,7 @@ from typing import Dict
 import torch
 import torch.nn as nn
 
-from ...registry import MODELS
+from ..registry import MODELS
 from ..layers import DNN, PredictionLayer
 from .base import MultiTaskModelBase
 

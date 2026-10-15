@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""losses 包导出（统一走 flatwhite_torch.registry.LOSSES 注册）。"""
+"""losses 包导出（统一走 flatwhite_torch.models.registry.LOSSES 注册）。"""
 
-from ..registry import LOSSES
+from ..models.registry import LOSSES
 from .losses import (
     MultiTaskLoss,
     bce_with_aux,
