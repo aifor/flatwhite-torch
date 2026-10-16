@@ -91,7 +91,7 @@ items = model.generate(src_tokens.cuda(), trie, beam_size=20, max_len=3)
 
 评估：Recall@K / NDCG@K（用 `train/metrics.py` 的 MetricSet 扩展，或离线脚本）。
 
-## 2. P1：DPO 偏好对齐（设计，代码待实现）
+## 2. P1：DPO 偏好对齐（已实现：`flatwhite_torch/gen/dpo.py`）
 
 ### 2.1 偏好对数据
 
@@ -99,17 +99,45 @@ items = model.generate(src_tokens.cuda(), trie, beam_size=20, max_len=3)
 - chosen：点击的 item 的 SID 序列
 - rejected：曝光未点（同页其他 item）的 SID 序列
 
-格式（trl `DPOTrainer` 兼容）：`{"prompt": src_tokens, "chosen": chosen_tgt, "rejected": rejected_tgt}`。
+`DPOPreferenceDataset` 支持三种构造：
+- `DPOPreferenceDataset(pairs)`：内存 pair 列表（`{"prompt","chosen","rejected"}`）
+- `from_rows(rows, fields)`：行式 dict（字段名可配）
+- `from_parser(parser, fields)`：直接从 parquet / TFRecord / Avro 读（复用 io parser 行格式）
 
-### 2.2 训练（复用 model-fs-chat `train/rlft/dpo/` 思路）
+### 2.2 训练（自研 `DPOTrainer`，不依赖 trl）
 
 ```bash
-uv sync --extra gen   # trl 已含
-# 参考 fastchat/train/rlft/dpo/train_dpo.py 改写：
-#   - DPOTrainer(model, ref_model, args, train_dataset)
-#   - SyncRefModelCallback：定期同步 reference model
-#   - deepspeed ZeRO-3 配置：fastchat/train/config/ds_z3.json
+# CPU 冒烟（合成数据）
+python -m flatwhite_torch.gen.dpo --vocab-size 64 --epochs 3
+
+# 真实数据：先用 SFT 训出 policy，再 DPO
+python - <<'EOF'
+from torch.utils.data import DataLoader
+from flatwhite_torch.gen import GenerativeRetrieval, DPOPreferenceDataset, DPOTrainer
+from flatwhite_torch.gen.dpo import collate_dpo
+from flatwhite_torch.io.parquet_parser import ParquetParser
+
+policy = GenerativeRetrieval.load("checkpoints_gen/gen_sft.pt",
+    config={"vocab_size": V, "d_model": 128, "num_encoder_layers": 2,
+            "num_decoder_layers": 2})
+parser = ParquetParser(schema, "/data/dpo_pairs")
+ds = DPOPreferenceDataset.from_parser(
+    parser, fields={"prompt": "hist_sids", "chosen": "click_sid",
+                    "rejected": "noclick_sid"})
+loader = DataLoader(ds, batch_size=64, shuffle=True, collate_fn=collate_dpo)
+trainer = DPOTrainer(policy, beta=0.1, lr=1e-4, device="cuda",
+                     sync_ref_steps=0)  # >0 时定期同步 ref（SyncRefModel 语义）
+state = trainer.train(loader, epochs=3)
+print(state["metrics"])  # reward_acc / margin
+EOF
 ```
+
+要点：
+- DPO loss：`-log_sigmoid(beta * ((logp_pi(c)-logp_ref(c)) - (logp_pi(r)-logp_ref(r))))`，`sequence_logprob` 走 teacher-forcing 前向；
+- reference model = SFT 模型的冻结深拷贝（`sync_ref_steps>0` 时定期同步，对应 model-fs-chat 的 SyncRefModelCallback）；
+- 复用 `train/callbacks.py`（Checkpoint / EarlyStopping / TensorBoard 均可挂）；
+- GPU 备选：`uv sync --extra gen` 后用 trl 的 `DPOTrainer`（数据格式兼容：`{"prompt","chosen","rejected"}`）；
+- deepspeed ZeRO-3 配置模板见 model-fs-chat `fastchat/train/config/ds_z3.json`（借鉴清单 #4）。
 
 ### 2.3 效果判断
 

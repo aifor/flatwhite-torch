@@ -128,6 +128,22 @@ class GenerativeRetrieval(nn.Module):
             bos_id=self.bos_id, device=device)
         return beam_to_items(trie, beams, top_n=beam_size)
 
+    def sequence_logprob(self, src: torch.Tensor,
+                         tgt: torch.Tensor) -> torch.Tensor:
+        """teacher-forcing 下 tgt 序列的 log prob 求和（忽略 PAD），返回 (B,)。
+
+        DPO 需要分别计算 policy / reference 在 chosen / rejected 上的
+        序列级 log prob，抽成独立方法供 gen/dpo.py 复用。
+        """
+        bos = torch.full((tgt.shape[0], 1), self.bos_id,
+                         dtype=torch.long, device=tgt.device)
+        tgt_input = torch.cat([bos, tgt[:, :-1]], dim=1)
+        logits = self.forward(src, tgt_input)                    # (B, T, V)
+        logp = F.log_softmax(logits, dim=-1)
+        tok_logp = logp.gather(-1, tgt.clamp(min=0).unsqueeze(-1)).squeeze(-1)
+        mask = (tgt != self.pad_id).float()
+        return (tok_logp * mask).sum(dim=1)                      # (B,)
+
     def save(self, path: str, config: Optional[Dict] = None) -> None:
         torch.save({"state_dict": self.state_dict(),
                     "config": config or {}}, path)

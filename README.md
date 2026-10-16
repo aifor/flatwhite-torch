@@ -711,7 +711,7 @@ onnxruntime 推理对结果 + 动态 batch）。
 - `train_gen.py`：SFT 训练入口（`GenSFTDataset` + `train_sft`，复用
   `train/callbacks.py` 的 Callback 机制）。
 - `lora_utils.py`：`find_all_linear_names`（P2 SLM 微调预留）。
-- 路线：P0=本期（CPU 可跑）；P1=DPO 偏好对齐（runbook）；
+- 路线：P0=本期（CPU 可跑）；P1=DPO 偏好对齐（`gen/dpo.py` 已实现，自研 DPOTrainer，CPU 可跑）；
   P2=SLM LoRA（设计预留）。GPU 训练流程见 `docs/runbook_gen_train.md`；
   P1/P2 依赖：`uv sync --extra gen`（transformers/peft/trl，需 GPU）。
 - 与 model-fs-chat 的复用映射见 `docs/design_generative_rec.md` §4。
