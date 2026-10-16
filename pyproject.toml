@@ -70,6 +70,12 @@ gen = [
     "transformers==5.20.0",
     "peft==0.21.2",
     "trl==1.16.0",
+    # System-1 决策模型训练（unsloth FastLanguageModel + LoRA）。
+    # 注意：unsloth 强依赖 NVIDIA CUDA（Triton kernel），CPU 上不可用；
+    # 且对 torch/CUDA 版本有严格配对要求，按 https://unsloth.ai/docs 的
+    # 版本矩阵安装。本机 CPU 不装，仅 pin 版本。
+    # 2026-10-17 于 PyPI 确认的最新稳定版。
+    "unsloth==2026.10.6",
 ]
 
 [build-system]

@@ -27,7 +27,9 @@ flatwhite-torch/
 │   │   ├── base.py            # BaseEmbeddingTable 抽象接口
 │   │   ├── factory.py         # build_embedding_table：torch/torchrec/dynamic/auto 选择
 │   │   ├── torchrec_backend.py# TorchRecEmbeddingBag（TBE，需 GPU + fbgemm-gpu）
-│   │   └── dynamic.py         # DynamicEmbeddingTable：动态哈希表（20 亿 key 空间 + 按覆盖度裁剪）
+│   │   ├── dynamic.py         # DynamicEmbeddingTable：动态哈希表（20 亿 key 空间 + 按覆盖度裁剪）
+│   │   ├── bi_encoder.py      # BiEncoderModel：HF 双向 encoder + pooling + projection + L2（EmbeddingGemma 类）
+│   │   └── contrastive.py     # InfoNCE / HardNegativeMiner / ContrastiveTrainer / eval_retrieval
 │   ├── models/        # 模型（nn.Module，统一走 models.registry.MODELS 注册）
 │   │   ├── base.py    # ModelBase：取数/组装/linear 公共逻辑（Rank/Recall 基类继承它）
 │   │   ├── registry.py# 注册机制：MODELS / LOSSES / OPTIMIZERS + YAML 驱动构建
@@ -69,7 +71,7 @@ flatwhite-torch/
 │   │       ├── base.py       # MultiTaskModelBase：多标签映射
 │   │       ├── sharedbottom.py / mmoe.py / ple.py / esmm.py
 │   ├── registry.py    # 兼容 shim（实际实现见 models/registry.py）
-│   ├── gen/           # 生成式推荐（P0: TIGER-like 生成式召回，见 docs/design_generative_rec.md）
+│   ├── gen/           # 生成式推荐（P0 生成式召回 / P1 DPO / P2 SLM LoRA / System-1 决策，见 docs/design_generative_rec.md）
 │   │   ├── semantic_id.py # RQ-VAE / HierarchicalKMeans：item embedding -> semantic ID
 │   │   ├── tiger.py       # GenerativeRetrieval：encoder-decoder 自回归生成 SID
 │   │   ├── constrained.py # Trie + constrained beam search（保证生成合法 item）
@@ -534,6 +536,41 @@ parser 里没有任何密码学代码。
 注意切换后端后 `state_dict` 结构不同（TBE 为分表结构），权重不可直接迁移，
 需重新初始化或写映射脚本。
 
+## embedding 模型训练（EmbeddingGemma 类）
+
+`flatwhite_torch/embedding/bi_encoder.py` + `contrastive.py`：文本向量模型的
+训练与优化（调研见 `docs/research_embedding_models.md`，GPU 流程见
+`docs/runbook_embedding_train.md`）。
+
+```python
+from flatwhite_torch.embedding.bi_encoder import BiEncoderModel, MatryoshkaHead
+from flatwhite_torch.embedding.contrastive import (
+    InfoNCELoss, HardNegativeMiner, ContrastiveTrainer, eval_retrieval)
+
+# 双向 encoder + mean pooling + projection + L2（对齐 EmbeddingGemma-2 做法）
+model = BiEncoderModel.from_pretrained("google/embeddinggemma-2", pooling="mean")
+vecs = model.encode(["query: 手机", "query: 电脑"])          # (2, 768) numpy
+
+# Matryoshka 多粒度：一次训练，推理按需截断
+mrl = MatryoshkaHead([128, 256, 512, 768])
+small = MatryoshkaHead.truncate(vecs_torch, 256)              # (N, 256)
+
+# 对比训练：InfoNCE（in-batch 负样本 + 显式 hard negatives）
+trainer = ContrastiveTrainer(model, InfoNCELoss(temperature=0.05),
+                             optimizer, device="cuda", grad_accum_steps=8)
+
+# 难负例挖掘：当前模型 ANN 检索 top-K 去正例
+miner = HardNegativeMiner(model)
+neg_idx = miner.mine(queries, corpus, positive_idx, top_k=50, num_neg=7)
+
+# 离线评估
+metrics = eval_retrieval(q_emb, item_emb, ground_truth, ks=(1, 5, 10))
+```
+
+与现有召回打通：`model.as_dual_encoder()` 得到 `encode_user/encode_item`
+adapter，可直接复用 `losses.inbatch_softmax_loss` 与向量导出流程。
+依赖只有 `[gen]` extra 已有的 transformers，不引入 sentence-transformers。
+
 ### torchrec 部署要求
 
 - 环境：GPU 机器，`pip install torchrec fbgemm-gpu`（版本与 torch 对齐，
@@ -723,9 +760,28 @@ onnxruntime 推理对结果 + 动态 batch）。
   P1/P2 依赖：`uv sync --extra gen`（transformers/peft/trl，需 GPU）。
 - 与 model-fs-chat 的复用映射见 `docs/design_generative_rec.md` §4。
 
+### System-1 单步决策模型（`gen/decision.py`）
+
+范式：state + questions → 一次前向 → 结构化决策，零输出 token。
+三种问题原语（与 vllm-sr Decision 3.0 / LiquidAI d1 / laya 的 System One
+契约对齐）：`choice`（N 选 1 + 全选项概率分布）、`noul`（P(yes) 校准概率）、
+`score`（有序量表的期望等级 + 分布）。调研见 `docs/research_system_one.md`。
+
+- `DecisionModel`：包裹 `SLMRecModel`，选项打分走可导的 logprob 比较
+  （零新增参数，LoRA 微调即可训练；推理走 no_grad 单步决策）；
+- 训练：`decision_loss`（SFT，state→正确选项交叉熵）、
+  `train_decision_unsloth`（FastLanguageModel + LoRA，需 GPU；CPU 上抛清晰指引）、
+  `train_decision_peft`（transformers+peft 备选，CPU 可跑）、
+  `dpo_decision_loss`（好决策 vs 坏决策，与 `gen/dpo.py` 同公式）；
+- `eval_decision`：action 准确率 / 覆盖率离线评估；
+- 依赖：unsloth 只进 `[gen]` extra（`unsloth==2026.10.6`；强依赖 CUDA，
+  本机 CPU 不装）。
+
 验证：`pytest tests/test_gen.py`（10 项）、`pytest tests/test_gen_dpo.py`（6 项）、
 `pytest tests/test_gen_slm.py`（11 项：LoRA 参数占比、手算 mask loss 对齐、
-score_candidates、SID 词表扩展、缺依赖报错路径；全离线 tiny Llama）。
+score_candidates、SID 词表扩展、缺依赖报错路径；全离线 tiny Llama）、
+`pytest tests/test_gen_decision.py`（8 项：choice/noul/score 决策、SFT loss 下降、
+DPO margin 增大、unsloth 缺失报错、eval、注册表；全离线 tiny Llama）。
 
 ## TF 数值对齐计划
 
