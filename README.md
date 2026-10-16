@@ -553,8 +553,8 @@ parser 里没有任何密码学代码。
 | 梯度 | 稠密 | 稀疏（TBE） | 稀疏（`sparse=True`，配 SparseAdam） |
 
 核心语义：
-- 训练时 unseen key 自动分配新行（C++ 开放寻址哈希表映射，见下；
-  无编译环境时降级为 Python dict，行为一致），batch 内 `torch.unique`
+- 训练时 unseen key 自动分配新行（Rust 哈希表映射，见下；
+  无编译环境时降级为 C++/Python dict，行为一致），batch 内 `torch.unique`
   去重后批量查/插；频次按训练 forward 累加；
 - `freeze()` 后转推理：unseen key 映射为零向量，不再分配；
   `eval()` 模式同样不分配；
@@ -563,28 +563,52 @@ parser 里没有任何密码学代码。
 - 扩容会替换底层参数对象：训练中途扩容后需重建优化器
   （建议把 `dynamic_init_capacity` 设大，或只在 warmup 期让表增长）。
 
-测试见 `tests/test_dynamic_embedding.py`（41 项）与
+测试见 `tests/test_dynamic_embedding.py`（41 项，走 rust 路径）、
+`tests/test_dynamic_rust.py`（三实现一致性 + 性能对比，17 项）与
 `tests/test_dynamic_cpp.py`（C++/dict 双实现一致性 + 性能对比，20 项）。
 
-#### C++ 哈希表扩展（可选，但推荐）
+#### 哈希表扩展：Rust（默认优先）/ C++ / dict 三实现
 
-`dynamic` 后端的 key→行号映射默认走 C++ 实现
-（`flatwhite_torch/embedding/csrc/`：自研开放寻址哈希表，
-线性探测 + splitmix64，纯 C++20 无外部依赖，单线程假设）：
+`dynamic` 后端的 key→行号映射有三实现，`dynamic_backend: auto`
+（默认）按 rust > cpp > python 自动选择；也可强制指定
+`rust` / `cpp`（缺失则报错）/ `python`。
+
+**Rust 实现**（`flatwhite_torch/embedding/rsrc/`，PyO3 + maturin）：
+用 `std::collections::HashMap`（底层即 hashbrown SwissTable，
+久经考验，无手写 unsafe）；批量接口走 numpy 零拷贝；
+`entry` API 保证每个 key 只哈希一次。单线程假设（误用会直接
+panic，fail-fast）。
+
+```bash
+# 1. 装 Rust 工具链（一次）
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+# 2. 装 maturin（进项目 venv）
+~/workspace/fw-venv/bin/pip install maturin
+# 3. 构建并安装扩展
+cd flatwhite_torch/embedding/rsrc
+export PATH="$HOME/.cargo/bin:$PATH" VIRTUAL_ENV=~/workspace/fw-venv
+~/workspace/fw-venv/bin/maturin develop --release
+# Rust 单测：cargo test --release（6 项：高冲突/i64 边界/频次/clear）
+```
+
+**C++ 实现**（`flatwhite_torch/embedding/csrc/`，保留备用）：
+自研开放寻址哈希表，线性探测 + splitmix64，纯 C++20 无外部依赖。
 
 ```bash
 cd <repo> && python setup.py build_ext --inplace   # 需 torch + g++
 # 产物：flatwhite_torch/embedding/_dyn_emb*.so（已加入 .gitignore，不进 git）
 ```
 
-- 行为：`dynamic.py` 在 import 成功时自动使用 C++ 版；
-  构建失败/缺失时自动降级为 Python dict，API 与数值行为完全一致；
-- 开关：`dynamic_backend: auto`（默认，优先 C++）/ `cpp`（强制，缺失则报错）
-  / `python`（强制 dict）；
-- 实测（本机 CPU，10 万 key，含 forward pooling 开销）：
-  插入 0.355s → 0.068s（**x5.2**），查询 0.077s → 0.050s（**x1.6**）；
-- C++ 单测：`g++ -O2 -std=c++20 -I flatwhite_torch/embedding/csrc flatwhite_torch/embedding/csrc/test_hash_map.cpp flatwhite_torch/embedding/csrc/hash_map.cpp -o /tmp/test_hash_map && /tmp/test_hash_map`
-  （覆盖 rehash/高冲突/INT64_MAX/clear，断言行号稠密互异、频次总和一致）；
+- 降级链：rust 扩展 import 失败 → 自动试 C++ → 再失败则 Python dict，
+  三实现 API 与数值行为完全一致（`tests/test_dynamic_rust.py` 逐项对过）；
+- 实测（本机 CPU，10 万 key，**纯 map 操作**）：
+  | 实现 | 插入 | 查询均值 | vs python |
+  |---|---|---|---|
+  | python dict | 0.10s | 0.040s | x1 |
+  | C++ | 0.02s | 0.002s | 插入 x6 / 查询 x20 |
+  | Rust | 0.014s | 0.003s | 插入 x7 / 查询 x12 |
+  （端到端 forward 含 torch.unique/embedding gather 开销时，三实现差距缩小：
+  插入 rust 0.08s / cpp 0.10s / python 0.22s；瓶颈不在 map 而在 forward 本身）
 - 限制：哈希表本身单线程；训练中途扩容仍需重建优化器（见上）。
 
 ### 第六批：DIEN auxiliary loss + 模型导出

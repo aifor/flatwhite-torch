@@ -8,6 +8,8 @@ venv/
 # C++ 扩展产物：只留源码 + 构建脚本，二进制不进 git
 *.so
 build/
+# Rust 构建产物：只留源码（Cargo.toml/src），target/ 不进 git
+target/
 
 # 密钥：绝不进 git
 *.key
