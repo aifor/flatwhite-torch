@@ -1,0 +1,16 @@
+[package]
+name = "dyn_emb_rs"
+version = "0.1.0"
+edition = "2021"
+description = "动态 embedding 的 Rust 哈希表（PyO3 扩展），替代 C++ 版 key->行号映射"
+
+[lib]
+name = "dyn_emb_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# PyO3 0.30（2026-10-16 于 crates.io 确认的最新稳定版）；
+# extension-module：构建 Python 扩展模块，不链接 libpython。
+pyo3 = { version = "0.30", features = ["extension-module"] }
+# numpy 0.30（与 pyo3 0.30 配对的最新版）：零拷贝传递 key 数组。
+numpy = "0.30"

@@ -10,7 +10,7 @@
     torchrec_device: torchrec EBC 设备，如 "cpu" / "cuda"（默认 cpu）
     dynamic_init_capacity: dynamic 后端初始容量（默认 1024），满时翻倍扩容
     dynamic_init_std: dynamic 后端新行初始化 trunc_normal 的 std（默认 0.01）
-    dynamic_backend: dynamic 后端映射实现 auto（默认，优先 C++）/ cpp / python
+    dynamic_backend: dynamic 后端映射实现 auto（默认，优先级 rust > cpp > python）/ rust / cpp / python
 
 默认行为（auto + 小表）与原来完全一致：走 nn.Embedding，
 旧测试、旧权重全部不受影响。dynamic 需显式指定 backend='dynamic'，

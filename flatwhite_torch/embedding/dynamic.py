@@ -14,13 +14,17 @@
     torchrec 后端   ：TBE，大表 + GPU，大小固定；
     dynamic 后端    ：本模块，key 无界、存储稀疏、动态增长、可裁剪，CPU 可用。
 
-key->行号映射的双实现：
-    - C++ 实现（默认优先）：flatwhite_torch/embedding/csrc/ 的开放寻址
-      哈希表，经 torch.utils.cpp_extension 构建为 _dyn_emb*.so；
-      批量接口一次处理整个 key tensor，无 Python 逐个调用开销；
-    - Python dict 降级：无编译环境（或 .so 缺失）时自动回退，
+key->行号映射的三实现：
+    - Rust 实现（默认优先）：flatwhite_torch/embedding/rsrc/ 的哈希表
+      （std HashMap，即 hashbrown SwissTable），经 PyO3 + maturin 构建为
+      dyn_emb_rs 扩展；批量接口一次处理整个 key 数组（numpy 零拷贝），
+      无 Python 逐个调用开销；
+    - C++ 实现：flatwhite_torch/embedding/csrc/ 的开放寻址哈希表，
+      经 torch.utils.cpp_extension 构建为 _dyn_emb*.so；
+    - Python dict 降级：无编译环境（或扩展缺失）时自动回退，
       对外 API 与行为完全一致。
-    config["dynamic_backend"]: "auto"（默认，优先 C++）/ "cpp" / "python"。
+    config["dynamic_backend"]: "auto"（默认，优先级 rust > cpp > python）/
+      "rust" / "cpp" / "python"。
 
 稀疏梯度：emb 使用 sparse=True，反向得到稀疏梯度；训练请配合
 稀疏优化器（如 torch.optim.SparseAdam），稠密 Adam 会把稀疏梯度
@@ -31,8 +35,9 @@ densify 从而失去稀疏优势。
     发生扩容，优化器仍持有旧参数引用——请在扩容前把 init_capacity
     设得足够大，或扩容后重建优化器（或为新参数 add_param_group）。
 
-注意（线程）：C++ 哈希表为单线程假设；多线程同时 forward 会有数据竞争，
-    如需并发请在外层加锁。
+注意（线程）：Rust / C++ 哈希表均为单线程假设；多线程同时 forward
+    会有数据竞争，如需并发请在外层加锁（Rust 版误用会直接 panic，
+    fail-fast，比 C++ 更安全）。
 """
 
 from __future__ import annotations
@@ -52,10 +57,23 @@ except ImportError:  # 无编译环境：降级为纯 Python dict 实现
     _cpp_ext = None
     _CPP_AVAILABLE = False
 
+try:
+    import dyn_emb_rs as _rs_ext  # maturin develop 装进 venv 的 site-packages
+    _RUST_AVAILABLE = True
+except ImportError:
+    try:
+        from . import dyn_emb_rs as _rs_ext  # .so 直接放在包目录的部署方式
+        _RUST_AVAILABLE = True
+    except ImportError:  # Rust 扩展未构建：继续降级
+        _rs_ext = None
+        _RUST_AVAILABLE = False
+
+import numpy as _np  # Rust 扩展的批量接口走 numpy（与 torch CPU tensor 零拷贝互转）
+
 
 # ---------------- 映射存储抽象 ----------------
 class _MapStore:
-    """key->行号 + 频次存储的统一接口（dict / C++ 双实现）。"""
+    """key->行号 + 频次存储的统一接口（rust / C++ / dict 三实现）。"""
 
     def get_or_insert_batch(self, keys: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """批量取行号；不存在则按调用顺序分配新行。返回 (idx[int64], is_new[bool])。"""
@@ -102,7 +120,7 @@ class _MapStore:
 class _DictStore(_MapStore):
     """纯 Python dict 实现（降级路径）。"""
 
-    def __init__(self):
+    def __init__(self, init_capacity: int = 1024):
         self._d: Dict[int, int] = {}
         self._f: Dict[int, int] = {}
 
@@ -178,6 +196,44 @@ class _CppStore(_MapStore):
         return int(self._m.get_freq(int(key)))
 
 
+class _RustStore(_MapStore):
+    """Rust (PyO3) 哈希表实现（最高性能路径）。
+
+    与 C++ 版接口完全一致；批量接口经 numpy 零拷贝传数组
+    （torch CPU tensor .numpy() 与 torch.from_numpy 均为零拷贝）。
+    """
+
+    def __init__(self, init_capacity: int = 1024):
+        self._m = _rs_ext.DynamicHashMap(int(init_capacity))
+
+    @staticmethod
+    def _to_np(t: torch.Tensor) -> "_np.ndarray":
+        return t.detach().to(torch.long).cpu().contiguous().numpy()
+
+    def get_or_insert_batch(self, keys):
+        idx_np, is_new_np = self._m.get_or_insert_batch(self._to_np(keys))
+        return (torch.from_numpy(idx_np), torch.from_numpy(is_new_np))
+
+    def lookup_batch(self, keys):
+        return torch.from_numpy(self._m.lookup_batch(self._to_np(keys)))
+
+    def add_freq_batch(self, keys, counts):
+        self._m.add_freq_batch(self._to_np(keys), self._to_np(counts))
+
+    def size(self):
+        return int(self._m.size())
+
+    def items(self):
+        return [(int(k), int(i), int(f)) for k, i, f in self._m.items()]
+
+    def key_at(self, key):
+        r = self._m.lookup_batch(_np.array([int(key)], dtype=_np.int64))
+        return int(r[0])
+
+    def freq_of(self, key):
+        return int(self._m.get_freq(int(key)))
+
+
 class _FreqView:
     """频次的 dict 式只读视图（兼容旧测试的 t._freq.get(k) 用法）。"""
 
@@ -206,7 +262,8 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
         config: 可选配置：
             dynamic_init_capacity: 初始容量（默认 1024），满时翻倍扩容；
             dynamic_init_std: 新行初始化 trunc_normal 的 std（默认 0.01）；
-            dynamic_backend: "auto"（默认，优先 C++）/ "cpp" / "python"。
+            dynamic_backend: "auto"（默认，优先级 rust > cpp > python）/
+                "rust" / "cpp" / "python"。
         name: 表名（日志/导出用）。
     """
 
@@ -223,17 +280,28 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
         init_cap = max(16, int(cfg.get("dynamic_init_capacity", 1024)))
         self._init_cap = init_cap
         self._frozen = False
-        # 映射存储：优先 C++，失败降级为 dict
+        # 映射存储：auto 优先级 rust > cpp > python
         want = str(cfg.get("dynamic_backend", "auto")).lower()
+        if want == "rust" and not _RUST_AVAILABLE:
+            raise ImportError(
+                "dynamic_backend='rust' 但 Rust 扩展未构建："
+                "请见 README 的 Rust 构建说明（rsrc/ + maturin develop）")
         if want == "cpp" and not _CPP_AVAILABLE:
             raise ImportError(
                 "dynamic_backend='cpp' 但 C++ 扩展未构建："
                 "请执行 python setup.py build_ext --inplace")
-        if want not in ("auto", "cpp", "python"):
+        if want not in ("auto", "rust", "cpp", "python"):
             raise ValueError(f"dynamic_backend 非法: {want}")
-        self._cpp_enabled = _CPP_AVAILABLE and want in ("auto", "cpp")
-        self._store: _MapStore = (_CppStore(init_cap) if self._cpp_enabled
-                                 else _DictStore())
+        if want == "auto":
+            backend = ("rust" if _RUST_AVAILABLE
+                       else "cpp" if _CPP_AVAILABLE else "python")
+        else:
+            backend = want
+        self._backend = backend
+        self._rust_enabled = backend == "rust"
+        self._cpp_enabled = backend == "cpp"
+        makers = {"rust": _RustStore, "cpp": _CppStore, "python": _DictStore}
+        self._store: _MapStore = makers[backend](init_cap)
         # dict 式只读视图（兼容旧访问方式；写操作走 _store 批量接口）
         self._key_to_idx: _MapStore = self._store
         self._freq = _FreqView(self._store)
@@ -257,9 +325,19 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
         return self._frozen
 
     @property
+    def rust_enabled(self) -> bool:
+        """是否正在使用 Rust 哈希表。"""
+        return self._rust_enabled
+
+    @property
     def cpp_enabled(self) -> bool:
         """是否正在使用 C++ 哈希表。"""
         return self._cpp_enabled
+
+    @property
+    def backend_name(self) -> str:
+        """当前映射后端：rust / cpp / python。"""
+        return self._backend
 
     def freeze(self) -> "DynamicEmbeddingTable":
         """冻结增长并转推理模式：unseen key 映射为零向量，不再分配新行。"""
@@ -272,8 +350,8 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
         return self
 
     def _new_store(self) -> _MapStore:
-        return (_CppStore(self._init_cap) if self._cpp_enabled
-                else _DictStore())
+        makers = {"rust": _RustStore, "cpp": _CppStore, "python": _DictStore}
+        return makers[self._backend](self._init_cap)
 
     # ---------------- 动态分配 ----------------
     def _grow(self, need: int = 1) -> None:
@@ -413,7 +491,8 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
                      "padding_idx": self.padding_idx,
                      "init_std": self._init_std,
                      "frozen": self._frozen,
-                     "cpp": self._cpp_enabled},
+                     "backend": self._backend,
+                     "cpp": self._cpp_enabled},  # 旧文件兼容字段
         }, path)
         return path
 
@@ -428,9 +507,14 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
         sd = blob["state_dict"]
         saved_cap = int(sd["emb.weight"].shape[0])
         cfg = dict(config or {})
-        # load 默认延续保存时的后端选择
-        if "dynamic_backend" not in cfg and not meta.get("cpp", True):
-            cfg["dynamic_backend"] = "python"
+        # load 默认延续保存时的后端选择；保存后端不可用则回退到 auto
+        if "dynamic_backend" not in cfg:
+            sb = meta.get("backend")
+            if sb is None:  # 旧文件兼容：只有 cpp/python 两种
+                sb = "cpp" if meta.get("cpp", True) else "python"
+            avail = {"rust": _RUST_AVAILABLE, "cpp": _CPP_AVAILABLE,
+                     "python": True}
+            cfg["dynamic_backend"] = sb if avail.get(sb, False) else "auto"
         obj = cls(embedding_dim=meta["embedding_dim"],
                   padding_idx=meta["padding_idx"],
                   config=cfg,
