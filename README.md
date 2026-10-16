@@ -69,6 +69,13 @@ flatwhite-torch/
 │   │       ├── base.py       # MultiTaskModelBase：多标签映射
 │   │       ├── sharedbottom.py / mmoe.py / ple.py / esmm.py
 │   ├── registry.py    # 兼容 shim（实际实现见 models/registry.py）
+│   ├── gen/           # 生成式推荐（P0: TIGER-like 生成式召回，见 docs/design_generative_rec.md）
+│   │   ├── semantic_id.py # RQ-VAE / HierarchicalKMeans：item embedding -> semantic ID
+│   │   ├── tiger.py       # GenerativeRetrieval：encoder-decoder 自回归生成 SID
+│   │   ├── constrained.py # Trie + constrained beam search（保证生成合法 item）
+│   │   ├── train_gen.py   # SFT 训练入口（复用 train/callbacks.py）
+│   │   ├── lora_utils.py  # find_all_linear_names（P2 SLM 微调预留）
+│   │   └── registry.py    # GEN_MODELS 独立注册表（签名与 MODELS 不同）
 │   ├── export/        # 模型导出与推理加速
 │   │   ├── __init__.py
 │   │   ├── export.py      # DictBatchWrapper + export_torchscript / export_onnx
@@ -107,6 +114,7 @@ flatwhite-torch/
     ├── test_rank_models_batch3.py  # 第三批序列模型验证（5 模型+序列算子）
     ├── test_recall_models.py   # 第四批召回模型验证（4 模型+胶囊/注意力算子）
     ├── test_multitask_models.py# 第五批多任务验证（4 模型+fm/ncf）
+    ├── test_gen.py           # 生成式推荐 P0（RQ-VAE/Trie/生成式召回，10 项）
     ├── test_dien_auxloss.py    # DIEN auxiliary loss 验证（21 项）
     ├── test_export.py          # 导出验证（TorchScript/ONNX，14 项）
     └── test_cipher_parquet.py  # 密文列解析验证（19 项，密钥临时生成）
@@ -686,6 +694,30 @@ aux_net 与 GRU 梯度、关闭时主干一致性、weight=0 退化、T=1 边界
 缺 neg 特征报错）；`python tests/test_export.py`（14 项：
 deepfm/dssm 双塔 TorchScript 导出对结果、ONNX 导出 +
 onnxruntime 推理对结果 + 动态 batch）。
+
+### 生成式推荐 P0：TIGER-like 生成式召回（`flatwhite_torch/gen/`）
+
+与 `models/` 的打分-排序范式并列，不破坏现有 registry 约定（独立
+`GEN_MODELS` 注册表，构造签名不同，原因见 `docs/design_generative_rec.md`）。
+
+- `semantic_id.py`：`RQVAE`（残差量化 VAE，EMA 码本更新）把 item 内容
+  embedding 量化为 semantic ID tuple；`HierarchicalKMeans` 备选（RQ-VAE
+  不稳定时用）。token_id = 3 + level*K + code（0=PAD/1=BOS/2=EOS）。
+- `tiger.py`：`GenerativeRetrieval`（自研小 encoder-decoder，不依赖
+  transformers，CPU 可跑）：输入用户历史 SID 序列，自回归生成下一个
+  item 的 SID；`compute_loss` 做 SFT，`generate` 做约束生成。
+- `constrained.py`：全部合法 item 的 SID 建 Trie + constrained beam search
+ （`prefix_allowed_tokens_fn` 语义），保证生成必为库内 item。
+- `train_gen.py`：SFT 训练入口（`GenSFTDataset` + `train_sft`，复用
+  `train/callbacks.py` 的 Callback 机制）。
+- `lora_utils.py`：`find_all_linear_names`（P2 SLM 微调预留）。
+- 路线：P0=本期（CPU 可跑）；P1=DPO 偏好对齐（runbook）；
+  P2=SLM LoRA（设计预留）。GPU 训练流程见 `docs/runbook_gen_train.md`；
+  P1/P2 依赖：`uv sync --extra gen`（transformers/peft/trl，需 GPU）。
+- 与 model-fs-chat 的复用映射见 `docs/design_generative_rec.md` §4。
+
+验证：`pytest tests/test_gen.py`（10 项：RQ-VAE 重构误差随层数下降/
+前缀共享、Trie 约束 100 次全合法、前向/生成冒烟、SFT 冒烟）。
 
 ## TF 数值对齐计划
 
