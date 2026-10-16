@@ -63,6 +63,14 @@ dev = [
     # 2026-10-15 于 PyPI 确认的最新稳定版。
     "tensorboard==2.21.0",
 ]
+# 生成式推荐 P1/P2（SLM 微调、DPO）：transformers + peft + trl。
+# 需要 GPU；P0（gen/ 自研小实现）零新增依赖，CPU 可跑。
+# 2026-10-16 于 PyPI 确认的最新稳定版。
+gen = [
+    "transformers==5.20.0",
+    "peft==0.21.2",
+    "trl==1.16.0",
+]
 
 [build-system]
 requires = ["hatchling"]
