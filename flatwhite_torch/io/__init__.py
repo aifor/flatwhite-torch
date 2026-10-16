@@ -2,6 +2,7 @@
 """io 包导出。"""
 
 from .base_parser import BaseParser
+from .avro_parser import AvroParser, iter_avro_records, parse_avro_schema
 from .cipher import (
     DictKeyProvider,
     EnvKeyProvider,
@@ -17,6 +18,9 @@ from .tfrecord_parser import TFRecordParser, iter_tfrecord, parse_example
 
 __all__ = [
     "BaseParser",
+    "AvroParser",
+    "iter_avro_records",
+    "parse_avro_schema",
     "ParquetParser",
     "TFRecordParser",
     "iter_tfrecord",

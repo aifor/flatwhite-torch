@@ -19,6 +19,7 @@ flatwhite-torch/
 │   │   ├── base_parser.py     # 抽象基类（对齐原 BaseDataParser 接口）
 │   │   ├── parquet_parser.py  # pyarrow.dataset：分区裁剪/投列裁剪/谓词下推/按 row group 批读
 │   │   └── tfrecord_parser.py # TFRecord：纯 Python 实现（不依赖 TF），按文件分片
+│   │   └── avro_parser.py     # Avro 二进制容器：纯 Python 实现（零依赖），按文件分片
 │   ├── data/          # torch 数据层
 │   │   ├── dataset.py     # IterableDataset（多 worker 按 row group 分片）+ collate_batch
 │   │   └── transforms.py  # pad_or_trunc / 稀疏 id 哈希（对齐原 base_dataparser 语义）
@@ -110,6 +111,7 @@ flatwhite-torch/
     ├── test_export.py          # 导出验证（TorchScript/ONNX，14 项）
     └── test_cipher_parquet.py  # 密文列解析验证（19 项，密钥临时生成）
     └── test_tfrecord.py      # TFRecord 解析验证（编解码/CRC/端到端/parquet 一致性）
+    └── test_avro.py          # Avro 解析验证（全类型 roundtrip/deflate/错误路径/parquet 一致性）
 ```
 
 ### 新旧路径对照表（架构重构后）
@@ -167,12 +169,30 @@ flatwhite-torch/
   `[0, hash_bucket)`；序列 `pad_or_trunc` 语义与原 `BaseDataParser._pad_or_trunc`
   一致（超长取前 N，不足尾部补 0）。
 
-## 数据格式：parquet / TFRecord
+## 数据格式：parquet / TFRecord / Avro
 
 | 格式 | parser | 分片 | 说明 |
 |---|---|---|---|
 | parquet（默认） | `ParquetParser` | row group | 列式；分区裁剪/投列裁剪/谓词下推 |
 | TFRecord | `TFRecordParser` | 文件 | 原 flatwhite 训练格式；纯 Python 实现，不依赖 tensorflow |
+| Avro | `AvroParser` | 文件 | Avro 二进制容器；纯 Python 实现，零新增依赖；record schema 从文件头自带 |
+
+Avro 用法：`build_dataloader(..., data_format="avro")` 或
+`train.py --data-format avro`。data_root 可以是目录或单个 `.avro` 文件。
+codec 支持 `null`/`deflate`，其他抛错；sync marker 损坏或截断抛清晰错误。
+
+字段映射走 `schema.avro_fields`（YAML 可配，格式与 `tfrecord_fields` 一致），
+未配置走默认映射（field=特征名，kind 按 value_type 推导；
+sparse/seq/dense 取多值，identity/label 取单值）：
+
+```yaml
+avro_fields:
+  user_id: {field: uid, kind: bytes}   # kind: bytes|int|float
+```
+
+限制：行式存储，无谓词下推/投列裁剪；`schema.filters` 对 Avro 无效。
+（注：第九批的 avro_cypher 只是列名映射语义，落在 parquet 上；
+本节是 Avro 二进制容器格式本身。）
 
 TFRecord 用法：`build_dataloader(..., data_format="tfrecord")` 或
 `train.py --data-format tfrecord`。data_root 可以是目录或单个 `.tfrecord` 文件。

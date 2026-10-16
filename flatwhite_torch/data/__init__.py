@@ -2,6 +2,7 @@
 """data 包导出。"""
 
 from .dataset import (
+    AvroIterableDataset,
     BaseIterableDataset,
     ParquetIterableDataset,
     TFRecordIterableDataset,
@@ -10,6 +11,7 @@ from .dataset import (
 from . import transforms
 
 __all__ = [
+    "AvroIterableDataset",
     "BaseIterableDataset",
     "ParquetIterableDataset",
     "TFRecordIterableDataset",

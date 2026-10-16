@@ -103,6 +103,10 @@ class TFRecordIterableDataset(BaseIterableDataset):
     """TFRecord 数据集别名（parser 传 TFRecordParser），行为与基类一致。"""
 
 
+class AvroIterableDataset(BaseIterableDataset):
+    """Avro 数据集别名（parser 传 AvroParser），行为与基类一致。"""
+
+
 def collate_batch(rows: List[Dict], schema: FeatureSchema) -> Dict[str, torch.Tensor]:
     """把样本列表拼成 batch tensor dict。"""
     batch: Dict[str, torch.Tensor] = {}

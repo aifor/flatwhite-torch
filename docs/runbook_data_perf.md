@@ -1,6 +1,6 @@
 # 数据链路性能调优 runbook
 
-本文档：DataLoader 预读取参数说明 + IO/预处理瓶颈判断方法 + TFRecord 说明。
+本文档：DataLoader 预读取参数说明 + IO/预处理瓶颈判断方法 + TFRecord/Avro 说明。
 
 ## 1. 数据格式
 
@@ -9,6 +9,7 @@
 | parquet（默认） | `ParquetParser` | 列式存储；支持分区裁剪、投列裁剪、谓词下推；按 row group 分片 |
 | TFRecord | `TFRecordParser` | 原 flatwhite 训练格式；纯 Python 实现（不依赖 tensorflow）；按文件分片 |
 | 密文列 | `CipherParquetParser` | parquet + 列值级 AES-GCM 解密 |
+| Avro | `AvroParser` | Avro 二进制容器；纯 Python 实现，零新增依赖；按文件分片 |
 
 TFRecord 用法：
 
@@ -38,6 +39,26 @@ CRC 校验失败时的行为：`TFRecordParser(..., on_crc_error="raise"|"skip")
 
 限制：TFRecord 是行式存储，无谓词下推/投列裁剪；`schema.filters` 对其无效
 （parser 侧直接忽略，不报错）。
+
+### Avro 说明
+
+Avro 用法：`build_dataloader(..., data_format="avro")` 或
+`train.py --data-format avro`。record 的 schema 从容器文件头自带，
+无需额外配置；codec 支持 `null`/`deflate`，其他抛清晰错误；
+sync marker 不匹配或文件截断抛 `ValueError`。
+
+字段映射走 `schema.avro_fields`（YAML 可配，格式与 `tfrecord_fields`
+一致，只是 `key` 换成 `field`）：
+
+```yaml
+avro_fields:
+  user_id: {field: uid, kind: bytes}   # kind: bytes|int|float
+```
+
+限制：Avro 是行式存储，无谓词下推/投列裁剪；`schema.filters` 对其无效；
+skip 语义不适用（sync 损坏即抛错，由上游保证文件完整）。
+解码支持 record（含嵌套）/array/map/union/enum/fixed 及全部 primitive
+类型；logical type 按底层类型解码。
 
 ## 2. DataLoader 预读取参数
 

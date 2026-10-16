@@ -89,7 +89,13 @@ class FeatureSchema:
     #                          "kind": "bytes"|"int"|"float",
     #                          "multi": true|false}}
     # 未配置的特征走默认映射（key=特征名，kind 按 value_type 推导）。
+    # Avro 字段映射（AvroParser 用）：
+    #   {<schema 特征/标签名>: {"field": <record 内字段名>,
+    #                          "kind": "bytes"|"int"|"float",
+    #                          "multi": true|false}}
+    # 未配置的特征走默认映射（field=特征名，kind 按 value_type 推导）。
     tfrecord_fields: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    avro_fields: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def get(self, name: str) -> Optional[FeatureSpec]:
         for f in self.features:

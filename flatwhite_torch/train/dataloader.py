@@ -8,7 +8,7 @@
     for batch in loader:
         ...  # batch: dict of tensors
 
-数据格式：data_format="parquet"（默认）或 "tfrecord"；
+数据格式：data_format="parquet"（默认）、"tfrecord" 或 "avro"；
 TFRecord 时 data_root 可以是目录或单个 .tfrecord 文件，
 字段映射走 schema.tfrecord_fields（YAML 可配）。
 """
@@ -27,6 +27,7 @@ from ..features.schema import FeatureSchema
 from ..io.base_parser import BaseParser
 from ..io.parquet_parser import ParquetParser
 from ..io.tfrecord_parser import TFRecordParser
+from ..io.avro_parser import AvroParser
 
 
 def resolve_pin_memory(pin_memory: Optional[bool]) -> bool:
@@ -69,6 +70,8 @@ def build_parser(schema: FeatureSchema, data_root: str,
         return ParquetParser(schema, data_root, **parser_kwargs)
     if data_format == "tfrecord":
         return TFRecordParser(schema, data_root, **parser_kwargs)
+    if data_format == "avro":
+        return AvroParser(schema, data_root, **parser_kwargs)
     raise ValueError(f"不支持的 data_format: {data_format}")
 
 
