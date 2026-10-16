@@ -10,12 +10,23 @@
 """
 
 from .base import BaseEmbeddingTable
+from .bi_encoder import BiEncoderModel, DualEncoderAdapter, MatryoshkaHead
+from .contrastive import (ContrastiveTrainer, HardNegativeMiner, InfoNCELoss,
+                          eval_retrieval, matryoshka_loss)
 from .dynamic import DynamicEmbeddingTable
 from .factory import build_embedding_table
 from .torchrec_backend import TORCHREC_AVAILABLE, TorchRecEmbeddingBag
 
 __all__ = [
     "BaseEmbeddingTable",
+    "BiEncoderModel",
+    "DualEncoderAdapter",
+    "MatryoshkaHead",
+    "InfoNCELoss",
+    "HardNegativeMiner",
+    "ContrastiveTrainer",
+    "matryoshka_loss",
+    "eval_retrieval",
     "DynamicEmbeddingTable",
     "build_embedding_table",
     "TORCHREC_AVAILABLE",
