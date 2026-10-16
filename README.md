@@ -74,7 +74,8 @@ flatwhite-torch/
 │   │   ├── tiger.py       # GenerativeRetrieval：encoder-decoder 自回归生成 SID
 │   │   ├── constrained.py # Trie + constrained beam search（保证生成合法 item）
 │   │   ├── train_gen.py   # SFT 训练入口（复用 train/callbacks.py）
-│   │   ├── lora_utils.py  # find_all_linear_names（P2 SLM 微调预留）
+│   │   ├── lora_utils.py  # find_all_linear_names（P2 用）
+│   │   ├── slm.py         # P2: SLMRecModel/SLMRecTrainer（HF+LoRA）
 │   │   └── registry.py    # GEN_MODELS 独立注册表（签名与 MODELS 不同）
 │   ├── export/        # 模型导出与推理加速
 │   │   ├── __init__.py
@@ -710,14 +711,21 @@ onnxruntime 推理对结果 + 动态 batch）。
  （`prefix_allowed_tokens_fn` 语义），保证生成必为库内 item。
 - `train_gen.py`：SFT 训练入口（`GenSFTDataset` + `train_sft`，复用
   `train/callbacks.py` 的 Callback 机制）。
-- `lora_utils.py`：`find_all_linear_names`（P2 SLM 微调预留）。
-- 路线：P0=本期（CPU 可跑）；P1=DPO 偏好对齐（`gen/dpo.py` 已实现，自研 DPOTrainer，CPU 可跑）；
-  P2=SLM LoRA（设计预留）。GPU 训练流程见 `docs/runbook_gen_train.md`；
+- `lora_utils.py`：`find_all_linear_names`（P2 用）。
+- `slm.py`（P2）：`SLMRecModel`（HF 因果 LM + peft LoRA，基座冻结；
+  生成式 + 重排式两种用法：`generate` 自回归生成，`score_candidates`
+  用 token logprob 给候选打分）；`add_sid_tokens` 把 RQ-VAE codebook
+  扩展进词表（新增 embedding 独立 Parameter 可训练，基座词表仍冻结）；
+  `SLMRecDataset` / `collate_slm`（只算 target 部分 loss，prompt 置 -100）/
+  `SLMRecTrainer`（SFT，复用 Callback 机制；`SimpleTokenizer` 供离线测试）。
+- 路线：P0=已落地；P1=DPO 偏好对齐（`gen/dpo.py`，自研 DPOTrainer）；
+  P2=SLM LoRA（本期，已实现）。GPU 训练流程见 `docs/runbook_gen_train.md`；
   P1/P2 依赖：`uv sync --extra gen`（transformers/peft/trl，需 GPU）。
 - 与 model-fs-chat 的复用映射见 `docs/design_generative_rec.md` §4。
 
-验证：`pytest tests/test_gen.py`（10 项：RQ-VAE 重构误差随层数下降/
-前缀共享、Trie 约束 100 次全合法、前向/生成冒烟、SFT 冒烟）。
+验证：`pytest tests/test_gen.py`（10 项）、`pytest tests/test_gen_dpo.py`（6 项）、
+`pytest tests/test_gen_slm.py`（11 项：LoRA 参数占比、手算 mask loss 对齐、
+score_candidates、SID 词表扩展、缺依赖报错路径；全离线 tiny Llama）。
 
 ## TF 数值对齐计划
 

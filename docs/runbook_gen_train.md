@@ -144,9 +144,55 @@ EOF
 - DPO 后在验证集上的 win-rate（相对 SFT 模型，LLM-as-judge 或人工抽检）。
 - 线上：Recall@K 不降的前提下，点击率 / 人均时长提升。
 
-## 3. P2：SLM LoRA（预留）
+## 3. P2：SLM LoRA（已实现）
 
-- 骨干：Qwen2-0.5B / Llama-3.2-1B（`transformers`）。
-- `target_modules = find_all_linear_names(model)`（`gen/lora_utils.py`）。
-- 训练入口改写 `model-fs-chat` 的 `train_lora.py`；推理走 vLLM（协议见借鉴清单 #6）。
-- latency 要求：重排场景 P99 < 50ms（待验证，见调研文档标注）。
+代码：`flatwhite_torch/gen/slm.py`（`SLMRecModel` / `SLMRecDataset` /
+`collate_slm` / `SLMRecTrainer`），注册名 `GEN_MODELS["slm_rec"]`。
+
+### 3.1 环境
+
+```bash
+uv sync --extra gen   # transformers==5.20.0 peft==0.21.2（pyproject [gen]）
+```
+
+### 3.2 训练（Qwen2-0.5B + LoRA + deepspeed ZeRO-2）
+
+```python
+from flatwhite_torch.gen.slm import (
+    SLMRecModel, SLMRecDataset, SLMRecTrainer, collate_slm, build_prompt)
+from functools import partial
+from torch.utils.data import DataLoader
+
+model = SLMRecModel.from_pretrained(
+    "Qwen/Qwen2-0.5B", lora_rank=8, lora_alpha=16, torch_dtype="bfloat16")
+model.add_sid_tokens(sid_vocab_size=4096)  # 可选：RQ-VAE codebook 进词表
+tr, total = model.trainable_params()
+print(f"trainable={tr} ({tr/total:.2%})")  # 0.5B 上 rank=8 约 <1%
+
+ds = SLMRecDataset.from_rows(rows, tokenizer=model.tokenizer)  # 行需 prompt/target 字段
+loader = DataLoader(ds, batch_size=8, shuffle=True,
+                    collate_fn=partial(collate_slm, tokenizer=model.tokenizer,
+                                       max_len=512))
+trainer = SLMRecTrainer(model.cuda(), lr=2e-4, device="cuda")
+trainer.train(loader, epochs=3)
+```
+
+deepspeed：配置模板见 model-fs-chat `fastchat/train/config/ds_z2.json`
+（借鉴清单 #4，`docs/from_model_fs_chat.md`）；把 `trainer.optimizer` 换成
+deepspeed 初始化即可，`train_step` 逻辑不变。
+
+### 3.3 显存估计（bf16，batch=8，seq=512）
+
+- Qwen2-0.5B 基座冻结：~1GB 权重；
+- LoRA rank=8（全部 linear）：约 10–20M 参数；
+- 激活 + 优化器（AdamW 只存 LoRA 状态）：总量约 4–6GB；
+- 单卡 24GB（如 4090）可跑 batch=8；7B 级需 ZeRO-3 + offload。
+
+### 3.4 latency 注意事项（在线重排）
+
+- 重排 `score_candidates` 是 teacher-forcing 前向（非自回归），单次 latency
+  远低于生成；候选多时可 batch 拼成 (n_cand, L) 一次前向。
+- 生成式场景走 vLLM（协议见借鉴清单 #6，`docs/from_model_fs_chat.md`）；
+  P99 < 50ms 的目标值待 GPU 实测验证（见调研文档标注）。
+- SID token 进词表后，`generate` 可直接生成 SID 序列，再经 Trie 约束
+  （`gen/constrained.py`）保证合法。
