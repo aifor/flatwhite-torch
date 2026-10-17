@@ -10,7 +10,12 @@
 
 实现：复用 SLMRecModel 的 sequence_logprob（因果 LM 的打分能力），
 把每个问题转写为"选项 token 序列的 logprob 比较"——零新增参数，
-LoRA 微调即可训练（unsloth Clef-head 路线的轻量等价实现）。
+LoRA 微调即可训练（unsloth Clef-head 路线的轻量等价实现）；
+另有真正的决策头 DecisionHead（state pooling + linear，可独立训练，
+unsloth/peft 双路径可挂）。
+
+打分已 batch 化：_option_scores 把全部选项拼成一个 batch，
+单次 base 前向完成（数学上与逐个打分等价）。
 
 训练：
     - SFT 决策：decision_loss（state → 正确选项的交叉熵）
@@ -79,6 +84,79 @@ def build_decision_prompt(state: str, option_text: str) -> str:
     return f"{state} 选项：{option_text}"
 
 
+class DecisionHead(nn.Module):
+    """真正的决策头（unsloth 文档中 Clef-head 的对等实现）。
+
+    输入：(state, option) 拼好的序列经 base 模型得到的 hidden_states；
+    pooling 取句向量（causal LM 用最后一个有效位置，encoder 用 mean）→
+    Linear(hidden, 1) → 该选项的标量分数。
+
+    挂法（unsloth / peft 双路径通用）：
+        head = DecisionHead(hidden_size=base.config.hidden_size)
+        # base 冻结或挂 LoRA，只训练 head 参数（+ 可选 LoRA）
+    与"用 LM logprob 打分"的区别：head 是独立可训参数，专为决策优化；
+    logprob 复用语言建模头，零新增参数。两者可并存，decide() 默认走
+    logprob 路径（与已有 checkpoint 兼容），score_options_with_head
+    走决策头路径。
+    """
+
+    def __init__(self, hidden_size: int, dropout: float = 0.0,
+                 pooling: str = "last"):
+        super().__init__()
+        assert pooling in ("last", "mean"), \
+            f"pooling 必须是 'last'/'mean'，得到 {pooling!r}"
+        self.pooling = pooling
+        self.drop = nn.Dropout(dropout)
+        self.scorer = nn.Linear(hidden_size, 1)
+
+    def forward(self, hidden_states: torch.Tensor,
+                attention_mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """hidden_states: (B, T, H) → (B,) 选项分数。"""
+        if self.pooling == "last":
+            if attention_mask is not None:
+                idx = attention_mask.sum(dim=1).long() - 1
+            else:
+                idx = torch.full((hidden_states.shape[0],),
+                                 hidden_states.shape[1] - 1,
+                                 dtype=torch.long,
+                                 device=hidden_states.device)
+            pooled = hidden_states[torch.arange(len(idx),
+                                                device=hidden_states.device),
+                                   idx]
+        else:
+            if attention_mask is not None:
+                m = attention_mask.unsqueeze(-1).float()
+                pooled = (hidden_states * m).sum(1) / m.sum(1).clamp_min(1e-9)
+            else:
+                pooled = hidden_states.mean(dim=1)
+        return self.scorer(self.drop(pooled)).squeeze(-1)
+
+
+def score_options_with_head(base_model, head: DecisionHead,
+                            state_ids: torch.Tensor,
+                            option_ids_list: List[torch.Tensor],
+                            pad_id: int = 0) -> torch.Tensor:
+    """用决策头给多个选项打分：拼 batch，一次 base 前向 + 一次 head 前向。
+
+    base_model: 输出 hidden_states 的 HF 模型（.config.hidden_size）；
+    state_ids: (1, S) 或 (S,)；option_ids_list: 每个 (1, L) 或 (L,)；
+    返回 (n_opt,) 分数（可导）。
+    """
+    dev = state_ids.device
+    s1 = state_ids.reshape(-1)
+    full = [torch.cat([s1, o.reshape(-1).to(dev)], dim=0)
+            for o in option_ids_list]
+    ml = max(f.shape[0] for f in full)
+    pad_id = int(pad_id)
+    ids = torch.stack(
+        [F.pad(f, (0, ml - f.shape[0]), value=pad_id) for f in full]).to(dev)
+    mask = (ids != pad_id).long()
+    out = base_model(input_ids=ids, attention_mask=mask,
+                     output_hidden_states=True)
+    hidden = out.hidden_states[-1]
+    return head(hidden, mask)
+
+
 class DecisionModel(nn.Module):
     """单步决策模型：包裹 SLMRecModel，一次前向输出结构化决策。
 
@@ -128,15 +206,52 @@ class DecisionModel(nn.Module):
         full = torch.cat([state_ids, option_ids.to(state_ids.device)], dim=1)
         return self._seq_logprob_grad(full, option_ids.shape[1])
 
+    def _seq_logprob_batched(self, input_ids: torch.Tensor,
+                               attention_mask: torch.Tensor,
+                               target_lens: torch.Tensor) -> torch.Tensor:
+        """batch 版 sequence logprob：一次前向算出每行 target 段的 logprob 和。
+
+        input_ids: (B, T) 右 padding；attention_mask: (B, T)；
+        target_lens: (B,) 每行末尾 target token 数；返回 (B,)。
+        """
+        logits = self.slm._base()(input_ids=input_ids,
+                                   attention_mask=attention_mask).logits
+        logp = torch.log_softmax(logits[:, :-1, :], dim=-1)  # (B, T-1, V)
+        lengths = attention_mask.sum(dim=1).long()
+        outs = []
+        for i in range(input_ids.shape[0]):
+            t = int(lengths[i].item())
+            L = int(target_lens[i].item())
+            # target token 在 full 中的位置 t-L..t-1，由 logit 位置 t-L-1..t-2 预测
+            pos = logp[i, t - L - 1: t - 1]                    # (L, V)
+            tgt = input_ids[i, t - L: t]                       # (L,)
+            outs.append(pos.gather(-1, tgt.unsqueeze(-1)).squeeze(-1).sum())
+        return torch.stack(outs)
+
     def _option_scores(self, state_ids: torch.Tensor,
                        options: List[Dict]) -> torch.Tensor:
-        """每个选项的 logprob 分数（n_opt,)。"""
-        scores = []
-        for opt in options:
-            oid = self._encode(opt["text"]).to(state_ids.device)
-            scores.append(self.option_logprob(
-                state_ids.to(oid.device), oid).reshape(()))
-        return torch.stack(scores)  # (n_opt,)
+        """每个选项的 logprob 分数（n_opt,)：batch 化，一次前向。
+
+        所有选项拼成一个 batch（右 padding + attention mask），单次
+        base 前向完成打分；数学上与逐个 option_logprob 完全等价。
+        """
+        pad_id = self.tokenizer.pad_token_id
+        if pad_id is None:
+            pad_id = 0
+        dev = state_ids.device
+        oids = [self._encode(o["text"]).squeeze(0) for o in options]
+        full = [torch.cat([state_ids.squeeze(0), o]) for o in oids]
+        lens = torch.tensor([len(o) for o in oids], dtype=torch.long)
+        ml = max(len(f) for f in full)
+        ids = torch.stack([
+            F.pad(f, (0, ml - len(f)), value=pad_id) for f in full]).to(dev)
+        mask = (ids != pad_id).long()
+        return self._seq_logprob_batched(ids, mask, lens.to(dev))
+
+    def decide_from_text(self, state: str,
+                         questions: Dict[str, Dict]) -> Dict[str, Dict]:
+        """文本版 decide（serving 层直接用）：state 编码后调 decide()。"""
+        return self.decide(self._encode(state), questions)
 
     @torch.no_grad()
     def decide(self, state_ids: torch.Tensor,
