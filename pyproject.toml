@@ -52,9 +52,14 @@ trt = [
     "torch-tensorrt==2.14.0",
     "onnx==1.23.2",
 ]
-# Triton 推理服务客户端（纯 Python，CPU 可装；server 端另行部署）。
+# Triton 推理服务客户端（纯 Python，CPU 可装；server 端另行部署）
+# + System-1 决策 serving（FastAPI /v1/systemone）。
 serve = [
     "tritonclient==2.73.0",
+    # 2026-10-17 于 PyPI 确认的最新稳定版（本机实装验证）。
+    "fastapi==0.143.3",
+    "uvicorn==0.54.0",
+    "httpx==0.28.1",
 ]
 dev = [
     "pytest==9.1.1",

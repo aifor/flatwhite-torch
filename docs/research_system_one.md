@@ -80,6 +80,15 @@ state（上下文：文本/JSON/图像） + questions（具名问题） → answ
 3. **评估**：`eval_decision`（action 准确率/覆盖率）离线可算。
 4. **选型建议**：在线重排/决策层优先试 laya（Apache-2.0、421M、概率校准）；需要多模态或更大容量看 d1-3B（注意协议）；自有数据微调走 unsloth Clef-head 路线。
 
+## 6. 落地状态更新（2026-10-17，全面补齐后）
+
+- **laya 全模式**：`gen/decision_encoder.py` 的 `EncoderDecisionModel`（双向 encoder + [MASK] 打分头，单次前向，天然 batch 化）；`rlcd_loss`（log/brier 严格真值评分规则）；`TemperatureScaler` + `expected_calibration_error`（校准）；`noul_loss`（BCE）、`score_loss`（MSE + 可选 KL）。
+- **serving**：`gen/serve_systemone.py`，FastAPI `/v1/systemone`（`{state, questions}` → `{answers}`），`DecisionModel`/`EncoderDecisionModel` 通吃。
+- **LFM**：`gen/model_io.py`（`load_hf_model_for_decision` 的 trust_remote_code 风险+许可证提示；`load_lfm_text` 文本分支，多模态输入明确拒绝）。
+- **unsloth**：`DecisionHead` 真决策头模块（`gen/decision.py`，unsloth/peft 双路径可挂）；GPU 完整流程见 `docs/runbook_decision_train.md`。
+- **数据**：`gen/decision_data.py`（统一 schema + 校验 + `from_semantic_router`/`from_laya`/`from_unsloth` + `UnifiedDecisionDataset` + `mask_decision_labels`）；特殊 token 见 `gen/special_tokens.py`。
+- **batch 化**：`DecisionModel._option_scores` 已改为单次前向（与逐个打分数学等价，测试覆盖）。
+
 ## 参考链接
 
 - https://huggingface.co/collections/vllm-sr/decision-30

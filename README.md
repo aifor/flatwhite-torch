@@ -769,19 +769,35 @@ onnxruntime 推理对结果 + 动态 batch）。
 
 - `DecisionModel`：包裹 `SLMRecModel`，选项打分走可导的 logprob 比较
   （零新增参数，LoRA 微调即可训练；推理走 no_grad 单步决策）；
-- 训练：`decision_loss`（SFT，state→正确选项交叉熵）、
-  `train_decision_unsloth`（FastLanguageModel + LoRA，需 GPU；CPU 上抛清晰指引）、
-  `train_decision_peft`（transformers+peft 备选，CPU 可跑）、
-  `dpo_decision_loss`（好决策 vs 坏决策，与 `gen/dpo.py` 同公式）；
+  打分已 batch 化（全部选项拼 batch，单次前向，与逐个打分数学等价）；
+- `DecisionHead`：真正的决策头（state pooling + linear，可独立训练，
+  unsloth/peft 双路径可挂；对标 unsloth 文档的 Clef-head）；
+- `EncoderDecisionModel`（`gen/decision_encoder.py`）：laya 风格——双向
+  encoder + `[MASK]` 打分头，单次前向，天然 batch 化；
+- 训练 loss 全家桶：`decision_loss`（choice CE）、`rlcd_loss`
+  （严格真值评分规则 log/brier，laya 的 RLCD 思想）、`noul_loss`（BCE）、
+  `score_loss`（MSE + 可选 KL）；`train_decision_unsloth`（需 GPU）、
+  `train_decision_peft`（CPU 可跑）、`dpo_decision_loss`（好/坏决策对）；
+- 校准：`TemperatureScaler`（验证集拟合温度）+ `expected_calibration_error`；
+- 数据：`gen/decision_data.py`（统一 schema + 校验 + `from_semantic_router`/
+  `from_laya`/`from_unsloth` + `UnifiedDecisionDataset` + `mask_decision_labels`）；
+- 特殊 token：`gen/special_tokens.py`（`[DECIDE]/[CHOICE]/[SCORE]/[OPT]/[DMASK]`）；
+- 模型加载：`gen/model_io.py`（trust_remote_code 风险+许可证提示、
+  `load_lfm_text` 文本分支）；
+- Serving：`gen/serve_systemone.py`，FastAPI `POST /v1/systemone`
+  （`{state, questions}` → `{answers}`；`uv sync --extra serve`）；
 - `eval_decision`：action 准确率 / 覆盖率离线评估；
 - 依赖：unsloth 只进 `[gen]` extra（`unsloth==2026.10.6`；强依赖 CUDA，
-  本机 CPU 不装）。
+  本机 CPU 不装）。GPU 完整流程见 `docs/runbook_decision_train.md`。
 
 验证：`pytest tests/test_gen.py`（10 项）、`pytest tests/test_gen_dpo.py`（6 项）、
 `pytest tests/test_gen_slm.py`（11 项：LoRA 参数占比、手算 mask loss 对齐、
 score_candidates、SID 词表扩展、缺依赖报错路径；全离线 tiny Llama）、
 `pytest tests/test_gen_decision.py`（8 项：choice/noul/score 决策、SFT loss 下降、
-DPO margin 增大、unsloth 缺失报错、eval、注册表；全离线 tiny Llama）。
+DPO margin 增大、unsloth 缺失报错、eval、注册表；全离线 tiny Llama）、
+`pytest tests/test_gen_decision_full.py`（18 项：encoder 三问型、RLCD/校准、
+noul/score loss、数据校验+三家转换、mask、特殊 token、DecisionHead、
+batch 化一致性、serving 端点、model_io；全离线）。
 
 ## TF 数值对齐计划
 
