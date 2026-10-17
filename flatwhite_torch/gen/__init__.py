@@ -43,6 +43,8 @@ from .special_tokens import (add_decision_tokens, decision_mask_token_id,
 from .model_io import (load_hf_model_for_decision, load_lfm_text,
                        describe_license)
 from .serve_systemone import create_app as create_systemone_app
+from .eval import (recall_at_k, ndcg_at_k, evaluate_generative,
+                   evaluate_two_tower, evaluate, format_report)
 
 from .tiger import GenerativeRetrieval as _GR
 from .semantic_id import RQVAE as _RQ
@@ -82,4 +84,6 @@ __all__ = [
     "OPTION_SEP_TOKEN", "DECISION_MASK_TOKEN",
     "load_hf_model_for_decision", "load_lfm_text", "describe_license",
     "create_systemone_app",
+    "recall_at_k", "ndcg_at_k", "evaluate_generative",
+    "evaluate_two_tower", "evaluate", "format_report",
 ]
