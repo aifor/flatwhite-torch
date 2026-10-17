@@ -14,8 +14,9 @@ LoRA 微调即可训练（unsloth Clef-head 路线的轻量等价实现）；
 另有真正的决策头 DecisionHead（state pooling + linear，可独立训练，
 unsloth/peft 双路径可挂）。
 
-打分已 batch 化：_option_scores 把全部选项拼成一个 batch，
-单次 base 前向完成（数学上与逐个打分等价）。
+打分已两级 batch 化：_option_scores 把单问题的全部选项拼成一个 batch；
+decide() 进一步把全部问题的全部选项拼成一个 batch，一次前向完成
+（数学上与逐问题/逐选项打分等价）。
 
 训练：
     - SFT 决策：decision_loss（state → 正确选项的交叉熵）
@@ -256,43 +257,71 @@ class DecisionModel(nn.Module):
     @torch.no_grad()
     def decide(self, state_ids: torch.Tensor,
                questions: Dict[str, Dict]) -> Dict[str, Dict]:
-        """单步决策：一次前向回答所有问题（每个选项一次打分前向）。
+        """单步决策：全部问题、全部选项拼成一个 batch，一次前向完成。
 
         questions: {name: {"type": "choice"/"noul"/"score",
                            "options": [{"id", "text"}] 或
                            "yes_text"/"no_text" 或
                            "levels": [0, 1, 2] + "level_texts": [...]}}
+
+        问题级 batch 化：先把每个问题展开为选项（choice→options；
+        noul→yes/no；score→各等级），全部选项一次
+        _seq_logprob_batched 前向打分，再按问题切分回填答案；
+        数学上与逐问题打分完全等价。
         """
         self.eval()
-        answers: Dict[str, Dict] = {}
+        # 第一遍：每个问题展开为 (qname, opt_id, opt_text)
+        flat: List[Tuple[str, str, str]] = []
+        qopts: Dict[str, List[Tuple[str, str]]] = {}
+        qtypes: Dict[str, str] = {}
         for name, q in questions.items():
             qtype = q["type"]
             if qtype == QTYPE_CHOICE:
-                scores = self._option_scores(state_ids, q["options"])
+                opts = [(o["id"], o["text"]) for o in q["options"]]
+            elif qtype == QTYPE_NOUL:
+                opts = [("yes", q.get("yes_text", "是")),
+                        ("no", q.get("no_text", "否"))]
+            elif qtype == QTYPE_SCORE:
+                levels = q["levels"]
+                opts = [(str(lv), t)
+                        for lv, t in zip(levels, q["level_texts"])]
+            else:
+                raise ValueError(f"不支持的问题类型: {qtype}")
+            qtypes[name] = qtype
+            qopts[name] = opts
+            flat.extend((name, oid, otext) for oid, otext in opts)
+        answers: Dict[str, Dict] = {}
+        if not flat:
+            return answers
+        # 第二遍：全部选项一次前向打分
+        fake_opts = [{"id": oid, "text": otext}
+                     for _, oid, otext in flat]
+        all_scores = self._option_scores(state_ids, fake_opts)  # (N,)
+        # 第三遍：按问题切分回填
+        pos = 0
+        for name in questions:
+            qtype = qtypes[name]
+            opts = qopts[name]
+            n = len(opts)
+            scores = all_scores[pos:pos + n]
+            pos += n
+            if qtype == QTYPE_CHOICE:
                 probs = F.softmax(scores, dim=0)
                 best = int(torch.argmax(probs).item())
                 answers[name] = {
                     "type": "choice",
-                    "choice": q["options"][best]["id"],
+                    "choice": opts[best][0],
                     "confidence": float(probs[best].item()),
                     "probabilities": {
-                        o["id"]: float(p.item())
-                        for o, p in zip(q["options"], probs)},
+                        oid: float(p.item())
+                        for (oid, _), p in zip(opts, probs)},
                 }
             elif qtype == QTYPE_NOUL:
-                yes_ids = self._encode(q.get("yes_text", "是"))
-                no_ids = self._encode(q.get("no_text", "否"))
-                dev = state_ids.device
-                lp_yes = self.option_logprob(state_ids, yes_ids.to(dev))
-                lp_no = self.option_logprob(state_ids, no_ids.to(dev))
-                p_yes = float(torch.sigmoid(lp_yes - lp_no).item())
+                p_yes = float(torch.sigmoid(scores[0] - scores[1]).item())
                 answers[name] = {"type": "noul", "p_yes": p_yes,
                                  "p_no": 1.0 - p_yes}
             elif qtype == QTYPE_SCORE:
-                levels = q["levels"]
-                level_opts = [{"id": str(lv), "text": t}
-                              for lv, t in zip(levels, q["level_texts"])]
-                scores = self._option_scores(state_ids, level_opts)
+                levels = questions[name]["levels"]
                 probs = F.softmax(scores, dim=0)
                 expected = float((probs * torch.tensor(
                     levels, dtype=probs.dtype)).sum().item())
@@ -301,8 +330,6 @@ class DecisionModel(nn.Module):
                     "probabilities": {str(lv): float(p.item())
                                       for lv, p in zip(levels, probs)},
                 }
-            else:
-                raise ValueError(f"不支持的问题类型: {qtype}")
         return answers
 
     def decision_loss(self, state_ids: torch.Tensor,

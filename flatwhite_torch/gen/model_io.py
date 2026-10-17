@@ -73,8 +73,12 @@ def describe_license(model_id: str) -> Dict[str, str]:
     """已知决策模型的许可证速查（模型卡信息，商用前请以官方为准）。"""
     known = {
         "convaiinnovations/laya": "Apache-2.0",
-        "LiquidAI/d1-3B": "LFM Open License 1.0（年收入<$10M 免费商用，待验证）",
-        "LiquidAI/d1-omni-600M": "LFM Open License 1.0（年收入<$10M 免费商用，待验证）",
+        "LiquidAI/d1-3B": "LFM Open License 1.0（Apache-2.0 基座；年收入<$10M 免费商用，"
+                         "超限需另行授权；Legal Entity 含共同控制下全部实体；"
+                         "非营利研究豁免；违约自动终止）",
+        "LiquidAI/d1-omni-600M": "LFM Open License 1.0（Apache-2.0 基座；年收入<$10M 免费商用，"
+                         "超限需另行授权；Legal Entity 含共同控制下全部实体；"
+                         "非营利研究豁免；违约自动终止）",
     }
     for prefix, lic in known.items():
         if model_id.startswith(prefix):

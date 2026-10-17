@@ -121,8 +121,14 @@ def to_legacy(sample: Dict) -> Dict:
 def from_semantic_router(obj: Dict) -> Dict:
     """vllm semantic-router 风格 → 统一 schema。
 
-    接受形如 {"state": ..., "questions": {name: {type, ...}}} 的对象
-    （其 /v1/systemone 请求体形状；细节待验证，未知字段透传到 meta）。
+    已证实的 /v1/systemone 请求体形状（vllm-sr 官方文档/d3 模型卡）：
+        {"model": ..., "state": ...,
+         "questions": {name: {"type": "choice"/"noul",
+                              "instructions": ...,
+                              "criteria": {id: 描述}}}}
+    choice 用 criteria 字典（非 options 列表）；回答形状：
+    choice → {"choice", "probabilities", "confidence"}，
+    noul → {"noul": P(yes)}。未知字段透传到 meta。
     """
     questions = []
     for name, q in (obj.get("questions") or {}).items():

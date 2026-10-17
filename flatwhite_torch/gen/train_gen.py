@@ -50,6 +50,70 @@ class GenSFTDataset(Dataset):
         return self.samples[i]
 
 
+def build_sft_rows_from_features(
+    user_item_seqs: List[List[int]],
+    item_sids: Dict[int, List[int]],
+    min_seq_len: int = 2,
+) -> Tuple[List[List[List[int]]], Dict[str, int]]:
+    """行为日志 + item SID 映射 → GenSFTDataset 的 seqs。
+
+    输入：
+        user_item_seqs: 每个用户的历史 item id 序列（时间升序）；
+        item_sids: item_id → SID token 序列（L 个 token；通常由
+            RQVAE.encode(item_embs) 再经 RQVAE.token_ids() 得到，
+            token_id = 3 + level*K + code，0=PAD/1=BOS/2=EOS，
+            见 docs/design_generative_rec.md §5）。
+    输出：
+        (seqs, stats)：seqs 与 GenSFTDataset 的输入格式一致
+        （List[List[List[int]]]，用户→item→SID token）；
+        stats 含 num_users / skipped_items（无 SID 而跳过的 item 数）
+        / dropped_users（映射后过短丢弃的用户数）。
+    逻辑（从 docs/runbook_gen_train.md §1.3 搬进代码）：
+        每个用户的 item 序列逐个映射为 SID；缺失 SID 的 item 跳过；
+        映射后长度 < min_seq_len 的用户丢弃。
+    """
+    seqs: List[List[List[int]]] = []
+    skipped_items = 0
+    dropped_users = 0
+    for items in user_item_seqs:
+        mapped: List[List[int]] = []
+        for it in items:
+            sid = item_sids.get(it)
+            if sid is None:
+                skipped_items += 1
+                continue
+            mapped.append(list(sid))
+        if len(mapped) < min_seq_len:
+            dropped_users += 1
+            continue
+        seqs.append(mapped)
+    stats = {"num_users": len(seqs), "skipped_items": skipped_items,
+             "dropped_users": dropped_users}
+    return seqs, stats
+
+
+def build_sft_rows_from_rqvae(
+    user_item_seqs: List[List[int]],
+    item_ids: List[int],
+    item_embs: torch.Tensor,
+    rqvae,
+    min_seq_len: int = 2,
+) -> Tuple[List[List[List[int]]], Dict[str, int]]:
+    """端到端：item 内容 embedding → RQVAE 编码 → SFT seqs。
+
+    item_ids[i] 对应 item_embs[i]；内部调 rqvae.encode +
+    rqvae.token_ids() 得到 SID token，再调
+    build_sft_rows_from_features 组装。
+    """
+    from .semantic_id import RQVAE  # 延迟导入，避免循环
+    codes = rqvae.encode(item_embs)          # (N, L) codeword 下标
+    tids = rqvae.token_ids(codes).tolist()   # (N, L) 全局 token_id
+    item_sids = {iid: list(map(int, row))
+                 for iid, row in zip(item_ids, tids)}
+    return build_sft_rows_from_features(user_item_seqs, item_sids,
+                                        min_seq_len=min_seq_len)
+
+
 def collate_gen(batch: List[Tuple[List[int], List[int]]],
                 pad_id: int = 0) -> Dict[str, torch.Tensor]:
     srcs, tgts = zip(*batch)

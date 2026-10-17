@@ -53,9 +53,31 @@ class SystemOneResponse(BaseModel):
     model: str
 
 
+def _normalize_questions(questions: Dict[str, Dict]) -> Dict[str, Dict]:
+    """把 /v1/systemone 的公开请求形状归一化为 decide() 吃的格式。
+
+    已证实的公开形状（vllm-sr 官方文档）：
+        choice: {"type": "choice", "instructions": ...,
+                 "criteria": {id: 描述}}
+        noul:   {"type": "noul", "instructions": ...}
+    本函数把 criteria 字典转成 decide() 的 options=[{id, text}] 列表；
+    instructions 保留透传（decide 侧当前不用）。
+    """
+    out: Dict[str, Dict] = {}
+    for name, q in questions.items():
+        q = dict(q)
+        if q.get("type") == "choice" and "criteria" in q \
+                and "options" not in q:
+            q["options"] = [{"id": k, "text": v}
+                            for k, v in q["criteria"].items()]
+        out[name] = q
+    return out
+
+
 def _decide_from_text(model, state: str,
                       questions: Dict[str, Dict]) -> Dict[str, Dict]:
     """统一两种模型的 decide 调用：优先 decide_from_text，否则编码后调 decide。"""
+    questions = _normalize_questions(questions)
     if hasattr(model, "decide_from_text"):
         return model.decide_from_text(state, questions)
     if hasattr(model, "_encode"):  # DecisionModel（causal）：state 转 ids

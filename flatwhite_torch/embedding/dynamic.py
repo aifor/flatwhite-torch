@@ -251,6 +251,48 @@ class _FreqView:
         return [(k, f) for k, _, f in self._s.items()]
 
 
+def migrate_optimizer_state(optimizer: torch.optim.Optimizer,
+                            old_param: torch.Tensor,
+                            new_param: torch.Tensor) -> None:
+    """把优化器中 old_param 的逐行 state 迁移到 new_param。
+
+    约定：new_param[:n_old] 与 old_param 的行一一对应（扩容语义）；
+    新增行零初始化。逐行 state（Adam 的 exp_avg/exp_avg_sq、
+    Adagrad 的 sum 等，shape[0] == n_old）按行拷贝；标量 state
+    （如 step）直接沿用。
+
+    实现上直接操作 optimizer.param_groups / optimizer.state，
+    不经过 state_dict，避免索引映射的脆弱性。
+    """
+    n_old = old_param.shape[0]
+    n_new = new_param.shape[0]
+    if n_new < n_old:
+        raise ValueError(f"new_param 行数 {n_new} < old_param {n_old}，"
+                         "迁移要求扩容语义")
+    for group in optimizer.param_groups:
+        for i, p in enumerate(group["params"]):
+            if p is old_param:
+                old_state = optimizer.state.get(old_param, {})
+                new_state = {}
+                for k, v in old_state.items():
+                    if torch.is_tensor(v) and v.dim() > 0 \
+                            and v.shape[0] == n_old:
+                        nv = torch.zeros((n_new,) + v.shape[1:],
+                                         dtype=v.dtype, device=v.device)
+                        nv[:n_old] = v
+                        new_state[k] = nv
+                    elif torch.is_tensor(v):
+                        new_state[k] = v.clone()
+                    else:
+                        new_state[k] = v
+                group["params"][i] = new_param
+                if old_param in optimizer.state:
+                    del optimizer.state[old_param]
+                if new_state:
+                    optimizer.state[new_param] = new_state
+                return
+    raise ValueError("old_param 不在 optimizer 的参数中")
+
 class DynamicEmbeddingTable(BaseEmbeddingTable):
     """动态哈希 embedding 表。
 
@@ -353,6 +395,7 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
         makers = {"rust": _RustStore, "cpp": _CppStore, "python": _DictStore}
         return makers[self._backend](self._init_cap)
 
+
     # ---------------- 动态分配 ----------------
     def _grow(self, need: int = 1) -> None:
         """容量不足时翻倍扩容并拷贝权重。"""
@@ -366,8 +409,27 @@ class DynamicEmbeddingTable(BaseEmbeddingTable):
         nn.init.trunc_normal_(new.weight, std=self._init_std)
         with torch.no_grad():
             new.weight[:old.num_embeddings] = old.weight
-        # 注意：替换参数对象后，训练中途需重建优化器（见模块 docstring）
+        # 注意：替换参数对象后，若调用方持有旧参数的优化器，
+        # 请用 grow(optimizer=...) 或 migrate_optimizer_state 迁移 state，
+        # 否则优化器仍指向旧参数（见模块 docstring）
         self.emb = new
+
+    def grow(self, need: int = 1,
+             optimizer: Optional[torch.optim.Optimizer] = None
+             ) -> "DynamicEmbeddingTable":
+        """公开扩容接口。
+
+        optimizer 给出时：扩容后自动把其逐行 state
+        （exp_avg 等）从旧权重迁移到新权重，老 key 的动量保持，
+        新增行零初始化；optimizer=None 时行为与旧 _grow 一致
+        （调用方需自行重建优化器）。
+        """
+        old_weight = self.emb.weight
+        self._grow(need)
+        if optimizer is not None and self.emb.weight is not old_weight:
+            migrate_optimizer_state(optimizer, old_weight,
+                                    self.emb.weight)
+        return self
 
     # ---------------- 前向 ----------------
     def forward(self, ids: torch.Tensor,
