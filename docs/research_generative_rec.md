@@ -21,10 +21,10 @@ flatwhite-torch 已有 26 个传统推荐模型（排序/召回/多任务），�
 
 - **TIGER: Recommender Systems with Generative Retrieval**（2023，NeurIPS 2023，arXiv:2305.05065，Google DeepMind）：首次把"检索下一个 item"改写为"生成下一个 item 的 Semantic ID"；SID 用 RQ-VAE 对 SentenceT5 内容嵌入做层级残差量化；Amazon 数据集上相对 SASRec 约 +17% Recall@5、+29% NDCG@5（引自次级综述转述论文 Table 2，写正式报告建议核对原表）；冷启动 item 检索明显更好。官方未开源；社区复现：datawhalechina/torch-rechub（含 TIGER + RQ-VAE + Trie 约束解码）、lucasgroot/grid、EdoardoBotta/RQ-VAE 系 fork。
 - **HSTU / Generative Recommenders: Actions Speak Louder than Words**（2024，ICML 2024，arXiv:2402.17152，Meta）：把排序/召回重构为纯序列转导任务，DLRM 的异构特征统一为单一时间序列，做单阶段生成式训练；HSTU = 无 softmax 的逐点聚合注意力 + 门控；Stochastic Length 概率截断长序列。首次证明推荐系统的神经 scaling law（3 个数量级幂律）；DLRM 在 ~200B 参数处质量饱和，GR 持续扩展到 1.5T；线上 A/B +12.4%。代码：facebookresearch/generative-recommenders（Apache 2.0）。
-- **OneRec: Unifying Retrieve and Rank with Generative Recommender**（2025，快手，arXiv:2502.18965，正式发表 venue 待验证）：首个在真实场景显著超越复杂级联系统的端到端生成式推荐模型——统一模型同时做召回+排序+重排；encoder-decoder + 稀疏 MoE；session-wise 一次生成有序列表；Iterative Preference Alignment 用 DPO 对齐用户偏好。快手主场景上线：watch time +1.6%，OPEX 仅为传统级联链路的 10.6%，承载 25% QPS。代码：Kuaishou-OneRec/OpenOneRec。
+- **OneRec: Unifying Retrieve and Rank with Generative Recommender**（2025，快手，arXiv:2502.18965；第三方整理如 modern-recsys-papers 标注 venue 为 KDD 2025，但原论文 ACM 模板中会议名为占位符，以 arXiv 版本为准）：首个在真实场景显著超越复杂级联系统的端到端生成式推荐模型——统一模型同时做召回+排序+重排；encoder-decoder + 稀疏 MoE；session-wise 一次生成有序列表；Iterative Preference Alignment 用 DPO 对齐用户偏好。快手主场景上线：watch time +1.6%，OPEX 仅为传统级联链路的 10.6%，承载 25% QPS。代码：Kuaishou-OneRec/OpenOneRec。
 - **LC-Rec**（2024，ICDE 2024，arXiv:2311.09049）：指出 TIGER 的 SID 只编码内容不编码协同信号，设计带均匀语义映射的学习式 VQ 构建 item index，再加 alignment-tuning 任务弥合"语言语义↔协同语义"鸿沟；相对最强基线 Instruments 上 +16.1% HR@5，Games 上 +68.6% HR@1。代码：RUCAIBox/LC-Rec。
 - **STAR: A Simple Training-free Approach for Recommendations using LLMs**（2024，arXiv:2410.16458，Google DeepMind）：注意它**不是**生成式 SID 检索，而是免训练两阶段框架——检索阶段用 LLM 语义嵌入+协同信息召回候选（无需微调），排序阶段用 LLM 做 pairwise 重排；Amazon 上相对最强监督模型 Hits@10 最高 +37.5%。
-- **GENRE**：推荐领域未搜到同名工作；知名的 GENRE 是 De Cao 等 ICLR 2021《Autoregressive Entity Retrieval》（NLP 实体链接，非推荐）——避免混淆（待验证）。
+- **GENRE**：推荐领域无同名工作——已证实：GENRE 即 De Cao 等 ICLR 2021《Autoregressive Entity Retrieval》（NLP 实体链接/检索，facebookresearch/GENRE），生成式检索范式的先驱之一；注意与推荐场景区分。
 
 **与传统双塔召回的对比**：
 
@@ -44,7 +44,7 @@ flatwhite-torch 已有 26 个传统推荐模型（排序/召回/多任务），�
 
 - **AIGB: Generative Auto-bidding via Diffusion Modeling**（2024，KDD 2024，arXiv:2405.16141，阿里/PKU）：把自动出价从 RL+MDP 范式改成生成式范式，用条件扩散模型（DiffBid）直接建模"回报与整条出价轨迹"的关联，避免长周期误差传播；阿里广告平台在线 A/B：GMV +2.81%，ROI +3.36%。后续：AIGB-Pearl（arXiv:2509.15927，2025，加离线 reward 评估与策略搜索实现数据外泛化）、Generative Bid Shading in Real-Time Bidding（arXiv:2508.06550，2025）。
 - **RTBAgent: A LLM-based Agent System for Real-Time Bidding**（2025，arXiv:2502.00792）：首个 LLM 驱动的 RTB agent，集成 CTR 预估、专家策略知识、每日反思，两阶段决策 + 多记忆检索，在仿真竞价环境中做推理出价。
-- 字节系 "GBM bidding" 未找到代表性论文（待验证）。
+- 字节系 "GBM bidding" 未找到代表性论文（待验证，保留）。已证实：AIGB（Guo et al., KDD 2024，阿里）是生成式自动出价的代表性工作（条件扩散建模），后续有 AIGB-Pearl（2025）、AIGB-R1（2025）等跟进。
 
 ### 2.2 广告创意的 LLM 生成与优化
 

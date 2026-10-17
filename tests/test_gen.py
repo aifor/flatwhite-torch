@@ -176,3 +176,37 @@ def test_gen_registry():
     assert "rqvae" in GEN_MODELS
     assert "hier_kmeans" in GEN_MODELS
     assert GEN_MODELS.get("tiger") is GenerativeRetrieval
+
+
+def test_build_sft_rows_from_features():
+    from flatwhite_torch.gen.train_gen import (
+        build_sft_rows_from_features, build_sft_rows_from_rqvae,
+        GenSFTDataset)
+    user_item_seqs = [[10, 20, 30], [40, 50], [60]]
+    item_sids = {10: [3, 4, 5], 20: [3, 4, 9], 30: [7, 8, 9],
+                 40: [3, 4, 5]}  # 50、60 无 SID
+    seqs, stats = build_sft_rows_from_features(user_item_seqs, item_sids)
+    assert seqs[0] == [[3, 4, 5], [3, 4, 9], [7, 8, 9]]
+    assert stats["skipped_items"] == 2  # 50、60
+    assert stats["dropped_users"] == 2  # [40]、[] 映射后过短
+    assert stats["num_users"] == 1
+    ds = GenSFTDataset(seqs)
+    assert len(ds) == 2  # 3 个 item → 2 个 (src, tgt) 样本
+    src, tgt = ds[0]
+    assert tgt == [3, 4, 9] and src[0] == 1  # BOS 开头
+
+
+def test_build_sft_rows_from_rqvae():
+    from flatwhite_torch.gen.train_gen import build_sft_rows_from_rqvae
+    torch.manual_seed(0)
+    rq = RQVAE(input_dim=8, latent_dim=4, num_levels=2, codebook_size=8)
+    item_ids = [101, 102, 103]
+    embs = torch.randn(3, 8)
+    user_item_seqs = [[101, 102, 103]]
+    seqs, stats = build_sft_rows_from_rqvae(
+        user_item_seqs, item_ids, embs, rq)
+    assert stats["num_users"] == 1 and stats["skipped_items"] == 0
+    assert len(seqs[0]) == 3
+    for sid in seqs[0]:
+        assert len(sid) == 2
+        assert all(3 <= t < 3 + 2 * 8 for t in sid)  # token 编号约定

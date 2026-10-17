@@ -42,12 +42,28 @@ torch.save({"codes": codes.cpu()}, "item_sids.pt")
 
 ### 1.3 组装 SFT 数据
 
+用 `flatwhite_torch.gen.train_gen.build_sft_rows_from_features`
+（逻辑已进代码，不用手写）：
+
 ```python
 import torch
-# seqs: List[List[List[int]]]，每个用户是 item 序列，每个 item 是 L 个 token 的 SID
+from flatwhite_torch.gen.train_gen import (
+    build_sft_rows_from_features, build_sft_rows_from_rqvae)
+
+# 方式一：已有 item SID 映射（item_id -> SID token 序列）
 # token_id = 3 + level * K + code（见 docs/design_generative_rec.md §5）
+seqs, stats = build_sft_rows_from_features(
+    user_item_seqs,   # List[List[int]]：每个用户的历史 item id 序列（时间升序）
+    item_sids,        # Dict[int, List[int]]：item_id -> L 个 token 的 SID
+)
+print(stats)  # {'num_users': ..., 'skipped_items': ..., 'dropped_users': ...}
+
+# 方式二：从 item 内容 embedding 端到端（内部调 RQVAE.encode + token_ids）
+seqs, stats = build_sft_rows_from_rqvae(
+    user_item_seqs, item_ids, item_embs, rqvae)
+
 payload = {
-    "seqs": seqs,                       # 从行为日志 + item_sids.pt 映射
+    "seqs": seqs,
     "vocab_size": 3 + 3 * 256,
     "sid_len": 3,
 }

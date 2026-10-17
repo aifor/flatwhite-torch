@@ -47,7 +47,7 @@ state（上下文：文本/JSON/图像） + questions（具名问题） → answ
 - **架构**：
   - d1-3B（3.12B）：LFM2.5-VL-3B decoder 基座，文本 + 图像输入；
   - d1-omni-600M（587M）：LFM2.5-Encoder-350M 双向 encoder + 94M vision + 112M audio encoder，文本+图像 或 文本+音频（实验性）。
-- **协议**：LFM Open License 1.0——年收入低于 1000 万美元可免费商用（具体以协议文本为准）。
+- **协议**：LFM Open License 1.0——Apache-2.0 基座；年收入低于 1000 万美元的 Legal Entity 可免费商用，超限需另行授权（Legal Entity 含共同控制下全部实体；非营利研究豁免；违约自动终止；具体以协议文本为准）。
 - **性能**（厂商自报）：d1-3B 单问题 8ms（RTX 4090）、16ms（Jetson AGX Thor）、50ms（Jetson Orin Nano）；Decision Index v0.2.1 得分 48.57，自称"10B 以下最强、与 12 倍大的 Decider 35B-A3B 持平"。
 - **调用**：transformers（≥5.14）+ `trust_remote_code`，`model.system_one` / `system_one_batch`；llama.cpp 首日支持。
 - **推荐场景可用性**：中高。3B 在边缘设备可跑；但协议非 Apache-2.0，商用注意收入门槛；d1-omni-600M 为实验版本。

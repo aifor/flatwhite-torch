@@ -357,6 +357,54 @@ def test_batched_option_scores_match_single():
         f"{batched} vs {single}"
 
 
+def test_decide_problem_batched_matches():
+    """问题级 batch 化：多问题一次前向，与逐问题打分结果完全一致。"""
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from flatwhite_torch.gen.slm import SLMRecModel, SimpleTokenizer
+    from flatwhite_torch.gen.decision import DecisionModel
+    words = ["用户", "历史", "ABC", "DEF", "GHI", "是", "否", "低", "中", "高"]
+    tok = SimpleTokenizer(words)
+    for w in ["用户 历史", "ABC", "DEF", "GHI", "是", "否", "低", "中", "高"]:
+        tok(w)
+    cfg = LlamaConfig(vocab_size=len(tok), hidden_size=32,
+                      num_hidden_layers=2, num_attention_heads=2,
+                      num_key_value_heads=2, intermediate_size=64,
+                      max_position_embeddings=64,
+                      bos_token_id=1, eos_token_id=1, pad_token_id=0)
+    base = LlamaForCausalLM(cfg)
+    slm = SLMRecModel.from_hf_model(base, tok, lora_rank=2)
+    m = DecisionModel(slm)
+    sids = torch.tensor([tok("用户 历史")["input_ids"]])
+    qs = {
+        "q1": {"type": "choice",
+               "options": [{"id": "a", "text": "ABC"},
+                           {"id": "b", "text": "DEF"}]},
+        "q2": {"type": "noul", "yes_text": "是", "no_text": "否"},
+        "q3": {"type": "score", "levels": [0, 1, 2],
+               "level_texts": ["低", "中", "高"]},
+    }
+    got = m.decide(sids, qs)
+    # 手工逐问题打分（旧逻辑）对照
+    with torch.no_grad():
+        s1 = m._option_scores(sids, qs["q1"]["options"])
+        p1 = torch.softmax(s1, dim=0)
+        s2 = m._option_scores(
+            sids, [{"id": "yes", "text": "是"}, {"id": "no", "text": "否"}])
+        p2 = float(torch.sigmoid(s2[0] - s2[1]).item())
+        s3 = m._option_scores(
+            sids, [{"id": str(lv), "text": t}
+                   for lv, t in zip([0, 1, 2], ["低", "中", "高"])])
+        p3 = torch.softmax(s3, dim=0)
+        exp3 = float((p3 * torch.tensor([0., 1., 2.])).sum().item())
+    assert got["q1"]["choice"] == qs["q1"]["options"][int(torch.argmax(p1))]["id"]
+    assert abs(got["q1"]["confidence"] - float(p1.max().item())) < 1e-6
+    assert abs(got["q2"]["p_yes"] - p2) < 1e-6
+    assert abs(got["q3"]["expected"] - exp3) < 1e-6
+    assert abs(sum(got["q1"]["probabilities"].values()) - 1.0) < 1e-6
+    # 空问题集
+    assert m.decide(sids, {}) == {}
+
+
 # ---------------- 9. serving ----------------
 
 def test_systemone_endpoint():
@@ -382,6 +430,16 @@ def test_systemone_endpoint():
     r = client.post("/v1/systemone", json={
         "state": "x", "questions": {"q": {"type": "nope"}}})
     assert r.status_code == 422
+    # 公开 /v1/systemone 形状：choice 用 criteria 字典
+    r = client.post("/v1/systemone", json={
+        "state": "用户 历史",
+        "model": "test-one",
+        "questions": {"route": {
+            "type": "choice",
+            "instructions": "Which team should handle this request?",
+            "criteria": {"a": "ABC", "b": "DEF"}}}})
+    assert r.status_code == 200
+    assert r.json()["answers"]["route"]["choice"] in ("a", "b")
 
 
 def test_systemone_endpoint_encoder():

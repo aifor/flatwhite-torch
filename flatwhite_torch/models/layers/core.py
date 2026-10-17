@@ -8,10 +8,14 @@
     - SparseEmbedding：哈希 id -> embedding，变长多值做 masked mean pooling
     - PredictionLayer：binary（sigmoid）/ regression（linear）输出头
 
-TODO（大规模稀疏）：
-    原 tl/deepcxr/layers/dy_embedding.py 是动态/大规模 embedding 方案；
-    torch 侧通过 flatwhite_torch.embedding.factory 按配置选择后端：
-    小表默认 nn.Embedding，大表（默认 >=1e6 桶）可切 torchrec TBE。
+大规模稀疏 embedding：
+    动态哈希 embedding 已落地：flatwhite_torch/embedding/dynamic.py 的
+    DynamicEmbeddingTable（int64 key 空间 20 亿+、只存见过的 key、
+    按频次裁剪、sparse 梯度；映射后端 Rust > C++ > Python 自动降级）。
+    选择后端走 flatwhite_torch/embedding/factory.py：
+    embedding_backend="dynamic" 显式指定；"auto" 按桶数阈值
+    在 torch / torchrec 间自动选择（torchrec TBE 需 GPU，见
+    docs/runbook_torchrec_gpu.md）。
 """
 
 from __future__ import annotations
